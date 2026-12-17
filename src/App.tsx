@@ -10,9 +10,19 @@ import {
   signInWithGoogle,
   signInWithGoogleRedirect,
   resolveGoogleRedirectResult,
+  signInWithEmail,
+  sendVerificationToCurrentUser,
+  reloadCurrentUser,
   signOutFirebase,
 } from './firebase';
 import firebaseConfig from '../firebase-applet-config.json';
+import {
+  AdminAuthStatus,
+  fetchAdminAuthStatus,
+  setupAdminPassword,
+  loginAdminWithPassword,
+  verifyAdminSession,
+} from './utils/adminApi';
 import {
   CompanyConfig,
   WhatsAppSector,
@@ -44,6 +54,7 @@ import {
   saveLinkClicks,
   recordLocalLinkClick,
   clearLinkClicks,
+  loadAllRecoverableLocalLeads,
 } from './utils/storage';
 import {
   ensureSingleTenantSeeded,
@@ -86,7 +97,14 @@ export default function App() {
   const [mode, setMode] = useState<AppMode>('bio');
   const [adminTab, setAdminTab] = useState<ActiveTab>('contacts');
 
-  // Firebase Auth State
+  // Server Password Session (in-memory Bearer token only) & Optional Firebase Cloud Auth
+  const [adminToken, setAdminToken] = useState<string | null>(null);
+  const [authStatus, setAuthStatus] = useState<AdminAuthStatus | null>(null);
+  const [statusLoading, setStatusLoading] = useState(false);
+  const [passwordInput, setPasswordInput] = useState('');
+  const [confirmPasswordInput, setConfirmPasswordInput] = useState('');
+  const [showPasswordText, setShowPasswordText] = useState(false);
+
   const [authUser, setAuthUser] = useState<User | null>(null);
   const [authReady, setAuthReady] = useState(false);
   const [authBusy, setAuthBusy] = useState(false);
@@ -94,6 +112,14 @@ export default function App() {
   const [loginErrorCode, setLoginErrorCode] = useState<string | null>(null);
   const [copiedDomain, setCopiedDomain] = useState(false);
   const [showLoginModal, setShowLoginModal] = useState(false);
+
+  const [showCloudPanel, setShowCloudPanel] = useState(false);
+  const [cloudEmail, setCloudEmail] = useState('');
+  const [cloudPassword, setCloudPassword] = useState('');
+  const [cloudSyncBusy, setCloudSyncBusy] = useState(false);
+  const [cloudNotice, setCloudNotice] = useState<string | null>(null);
+  const [cloudError, setCloudError] = useState<string | null>(null);
+  const [pendingCloudChanges, setPendingCloudChanges] = useState(false);
 
   const bootstrappedUidRef = useRef<string | null>(null);
   const recoveryDoneRef = useRef(false);
@@ -122,9 +148,10 @@ export default function App() {
     [publicConfig, integrations, visitsCount]
   );
 
-  const isAdmin = Boolean(
+  const isFirebaseAdmin = Boolean(
     authUser?.emailVerified && isAuthorizedAdminEmail(authUser.email)
   );
+  const isAdmin = Boolean(adminToken) || isFirebaseAdmin;
 
   // 1. Firebase Auth Listener & Pending Leads Retry
   useEffect(() => {
@@ -153,16 +180,7 @@ export default function App() {
           setMode('admin');
         }
       })
-      .catch((err) => {
-        const code = (err as { code?: string })?.code || '';
-        if (code === 'auth/unauthorized-domain') {
-          setLoginErrorCode('unauthorized-domain');
-          setLoginError(
-            `Este domínio (${window.location.hostname}) ainda não está autorizado no Firebase Authentication.`
-          );
-          setShowLoginModal(true);
-        }
-      });
+      .catch(() => {});
 
     return () => {
       unsub();
@@ -171,9 +189,24 @@ export default function App() {
     };
   }, []);
 
-  // 2. Seed / Migrate Single-Tenant Data & Recover Legacy Leads when Admin Authenticates
+  // Verify in-memory admin session token when entering admin
   useEffect(() => {
-    if (!authUser || !isAdmin) return;
+    if (mode !== 'admin' || !adminToken) return;
+    verifyAdminSession(adminToken).then((valid) => {
+      if (!valid) {
+        setAdminToken(null);
+        if (!isFirebaseAdmin) {
+          setMode('bio');
+          setShowLoginModal(true);
+          setLoginError('Sua sessão expirou. Digite a senha novamente.');
+        }
+      }
+    });
+  }, [mode, adminToken, isFirebaseAdmin]);
+
+  // 2. Seed / Migrate Single-Tenant Data & Recover Legacy Leads when Firebase Admin Authenticates
+  useEffect(() => {
+    if (!authUser || !isFirebaseAdmin) return;
     if (bootstrappedUidRef.current !== authUser.uid) {
       bootstrappedUidRef.current = authUser.uid;
       recoveryDoneRef.current = false;
@@ -185,7 +218,7 @@ export default function App() {
           recoveryDoneRef.current = true;
         });
     }
-  }, [authUser, isAdmin]);
+  }, [authUser, isFirebaseAdmin]);
 
   // 3. Public Subscriptions (safe for anonymous bio visitors)
   useEffect(() => {
@@ -240,9 +273,9 @@ export default function App() {
     };
   }, []);
 
-  // 4. Protected Admin-Only Subscriptions (PII & Integrations)
+  // 4. Protected Admin-Only Firestore Subscriptions (requires verified Firebase Admin)
   useEffect(() => {
-    if (mode !== 'admin' || !isAdmin) {
+    if (mode !== 'admin' || !isFirebaseAdmin) {
       return;
     }
 
@@ -283,7 +316,7 @@ export default function App() {
       unsubPix();
       unsubLinkClicks();
     };
-  }, [mode, isAdmin]);
+  }, [mode, isFirebaseAdmin]);
 
   // CRUD Handlers
   const handleUpdateConfig = (newConfig: CompanyConfig) => {
@@ -299,19 +332,31 @@ export default function App() {
       evolutionCompanyMessageTemplate: newConfig.evolutionCompanyMessageTemplate,
     });
     saveCompanyConfig(newConfig);
-    saveConfigToFirestore(newConfig).catch(console.error);
+    if (isFirebaseAdmin) {
+      saveConfigToFirestore(newConfig).catch(console.error);
+    } else {
+      setPendingCloudChanges(true);
+    }
   };
 
   const handleUpdateSectors = (newSectors: WhatsAppSector[]) => {
     setSectors(newSectors);
     saveSectors(newSectors);
-    saveSectorsToFirestore(newSectors).catch(console.error);
+    if (isFirebaseAdmin) {
+      saveSectorsToFirestore(newSectors).catch(console.error);
+    } else {
+      setPendingCloudChanges(true);
+    }
   };
 
   const handleUpdateLinks = (newLinks: BioLinkItem[]) => {
     setLinks(newLinks);
     saveBioLinks(newLinks);
-    saveBioLinksToFirestore(newLinks).catch(console.error);
+    if (isFirebaseAdmin) {
+      saveBioLinksToFirestore(newLinks).catch(console.error);
+    } else {
+      setPendingCloudChanges(true);
+    }
   };
 
   const handleAddLead = async (newLead: LeadRecord): Promise<void> => {
@@ -327,25 +372,38 @@ export default function App() {
     const updated = leads.map((l) => (l.id === leadId ? { ...l, status } : l));
     setLeads(updated);
     saveLeads(updated);
-    updateLeadStatusInFirestore(leadId, status).catch(console.error);
+    if (isFirebaseAdmin) {
+      updateLeadStatusInFirestore(leadId, status).catch(console.error);
+    }
   };
 
   const handleDeleteLead = (leadId: string) => {
     const updated = leads.filter((l) => l.id !== leadId);
     setLeads(updated);
     saveLeads(updated);
-    deleteLeadFromFirestore(leadId).catch(console.error);
+    if (isFirebaseAdmin) {
+      deleteLeadFromFirestore(leadId).catch(console.error);
+    }
   };
 
   const handleRecoverLeads = async (extraSlugs?: string[]): Promise<LeadRecoveryResult> => {
-    if (!authUser) {
+    if (!authUser || !isFirebaseAdmin) {
+      await flushPendingLeadsToFirestore().catch(() => {});
+      const localRecovered = loadAllRecoverableLocalLeads();
+      const existingIds = new Set(leads.map((l) => l.id));
+      const newLocal = localRecovered.filter((l) => !existingIds.has(l.id));
+      if (newLocal.length > 0) {
+        const merged = [...newLocal, ...leads];
+        setLeads(merged);
+        saveLeads(merged);
+      }
       return {
-        recoveredLeads: 0,
+        recoveredLeads: newLocal.length,
         recoveredClicks: 0,
-        totalLeads: leads.length,
-        foundInRoot: leads.length,
+        totalLeads: leads.length + newLocal.length,
+        foundInRoot: 0,
         foundInTenants: 0,
-        foundInLocal: 0,
+        foundInLocal: localRecovered.length,
         scannedSlugs: [],
       };
     }
@@ -355,20 +413,81 @@ export default function App() {
   };
 
   const handleImportLeads = async (records: LeadRecord[]): Promise<number> => {
-    const count = await importLeadsBatchToFirestore(records);
-    if (count > 0) {
-      const existingIds = new Set(leads.map((l) => l.id));
-      const newOnes = records.filter((r) => !existingIds.has(r.id));
-      if (newOnes.length > 0) {
+    const existingIds = new Set(leads.map((l) => l.id));
+    const newOnes = records.filter((r) => !existingIds.has(r.id));
+    if (isFirebaseAdmin) {
+      const count = await importLeadsBatchToFirestore(records);
+      if (count > 0 && newOnes.length > 0) {
         const merged = [...newOnes, ...leads];
         setLeads(merged);
         saveLeads(merged);
       }
+      return count;
     }
-    return count;
+    if (newOnes.length > 0) {
+      const merged = [...newOnes, ...leads];
+      setLeads(merged);
+      saveLeads(merged);
+    }
+    return newOnes.length;
   };
 
   const handleSyncFromGoogleSheet = async () => {
+    if (!isFirebaseAdmin) {
+      const scriptUrl = config.googleScriptUrl || '';
+      if (!scriptUrl || !scriptUrl.startsWith('http')) {
+        return { ok: false, imported: 0, totalRows: 0, reason: 'URL do Google Apps Script não configurada.' };
+      }
+      try {
+        const sep = scriptUrl.includes('?') ? '&' : '?';
+        const res = await fetch(`${scriptUrl}${sep}action=get_leads`, { method: 'GET' });
+        if (!res.ok) {
+          return { ok: false, imported: 0, totalRows: 0, reason: 'O script não respondeu com dados JSON.' };
+        }
+        const parsed = await res.json();
+        const rows = Array.isArray(parsed)
+          ? parsed
+          : parsed && typeof parsed === 'object' && Array.isArray((parsed as { leads?: unknown[] }).leads)
+          ? (parsed as { leads: unknown[] }).leads
+          : null;
+        if (!rows) {
+          return { ok: false, imported: 0, totalRows: 0, reason: 'Formato inesperado retornado pela planilha.' };
+        }
+        const mapped: LeadRecord[] = rows
+          .map((row: unknown, idx: number): LeadRecord | null => {
+            if (!row || typeof row !== 'object') return null;
+            const r = row as Record<string, unknown>;
+            const cleanName = String(r.name ?? r.nome ?? 'Visitante').trim();
+            const phone = String(r.phone ?? r.whatsapp ?? r.telefone ?? '-').trim();
+            if (!cleanName && phone === '-') return null;
+            const st = String(r.status ?? '').toLowerCase();
+            return {
+              id: String(r.id || `lead-gs-${idx}-${phone.replace(/\D/g, '') || idx}`),
+              timestamp: String(r.timestamp ?? r.data ?? ''),
+              fullDate: String(r.fullDate ?? ''),
+              name: cleanName,
+              phone,
+              cep: r.cep && String(r.cep) !== '-' ? String(r.cep) : undefined,
+              sector: String(r.sector ?? r.setor ?? 'Comercial'),
+              sectorId: String(r.sectorId ?? 'comercial'),
+              issue: r.issue && String(r.issue) !== '-' ? String(r.issue) : undefined,
+              origin: String(r.origin ?? r.origem ?? 'Google Sheets'),
+              status: st.includes('atend') || st === 'contacted' ? 'contacted' : st.includes('pend') ? 'pending' : 'redirected',
+              initials: cleanName.split(/\s+/).filter(Boolean).map((p) => p[0]).slice(0, 2).join('').toUpperCase(),
+            };
+          })
+          .filter((item): item is LeadRecord => item !== null);
+        const imported = await handleImportLeads(mapped);
+        return { ok: true, imported, totalRows: mapped.length };
+      } catch {
+        return {
+          ok: false,
+          imported: 0,
+          totalRows: 0,
+          reason: 'Não foi possível ler da URL do Google Script. Exporte a planilha como CSV e use Importar CSV.',
+        };
+      }
+    }
     return syncLeadsFromGoogleSheet(config.googleScriptUrl || '');
   };
 
@@ -376,14 +495,18 @@ export default function App() {
     const snapshot = [...pixClicks];
     setPixClicks([]);
     clearPixClicks();
-    snapshot.forEach((c) => deletePixClickFromFirestore(c.id).catch(console.error));
+    if (isFirebaseAdmin) {
+      snapshot.forEach((c) => deletePixClickFromFirestore(c.id).catch(console.error));
+    }
   };
 
   const handleClearLinkClicks = () => {
     const snapshot = [...linkClicks];
     setLinkClicks([]);
     clearLinkClicks();
-    snapshot.forEach((c) => deleteLinkClickFromFirestore(c.id).catch(console.error));
+    if (isFirebaseAdmin) {
+      snapshot.forEach((c) => deleteLinkClickFromFirestore(c.id).catch(console.error));
+    }
   };
 
   // Flow from Bio Screen 1 -> Screen 2
@@ -492,88 +615,207 @@ export default function App() {
     setBioStep('step1_select');
   };
 
-  // Trigger Admin Access (Google Sign-In)
-  const handleRequestAdmin = () => {
-    if (authUser && authUser.emailVerified) {
+  // Trigger Admin Access (Simple Password-Only Authentication)
+  const handleRequestAdmin = async () => {
+    if (isAdmin) {
       setMode('admin');
-    } else {
-      setLoginError('');
-      setLoginErrorCode(null);
-      setShowLoginModal(true);
+      return;
+    }
+    setPasswordInput('');
+    setConfirmPasswordInput('');
+    setShowPasswordText(false);
+    setLoginError('');
+    setLoginErrorCode(null);
+    setShowLoginModal(true);
+    setStatusLoading(true);
+    try {
+      const status = await fetchAdminAuthStatus();
+      setAuthStatus(status);
+    } catch {
+      setAuthStatus({ configured: true, source: 'env', hasFirebaseEmailHint: false });
+    } finally {
+      setStatusLoading(false);
     }
   };
 
-  const handleGoogleSignIn = async () => {
-    setAuthBusy(true);
+  const handlePasswordSubmit = async (e: React.FormEvent) => {
+    e.preventDefault();
     setLoginError('');
     setLoginErrorCode(null);
-    try {
-      const user = await signInWithGoogle();
-      if (!user.emailVerified) {
-        setLoginError('Sua conta Google precisa ter o e-mail verificado para acessar o painel.');
+
+    const needsInitialSetup = authStatus !== null && !authStatus.configured;
+
+    if (needsInitialSetup) {
+      if (passwordInput.length < 6) {
+        setLoginError('A senha deve ter pelo menos 6 caracteres.');
         return;
       }
+      if (passwordInput !== confirmPasswordInput) {
+        setLoginError('As senhas digitadas não conferem.');
+        return;
+      }
+      setAuthBusy(true);
+      try {
+        const res = await setupAdminPassword(passwordInput);
+        setAdminToken(res.token);
+        setAuthStatus({
+          configured: true,
+          source: 'claimed',
+          hasFirebaseEmailHint: Boolean(res.firebaseEmail),
+        });
+        if (res.firebaseEmail) {
+          signInWithEmail(res.firebaseEmail, passwordInput).catch(() => {});
+        }
+        setPasswordInput('');
+        setConfirmPasswordInput('');
+        setShowLoginModal(false);
+        setMode('admin');
+      } catch (err) {
+        setLoginError(err instanceof Error ? err.message : 'Erro ao configurar a senha.');
+      } finally {
+        setAuthBusy(false);
+      }
+      return;
+    }
+
+    if (!passwordInput) {
+      setLoginError('Digite a senha para acessar o painel.');
+      return;
+    }
+
+    setAuthBusy(true);
+    try {
+      const result = await loginAdminWithPassword(passwordInput);
+      if ('error' in result) {
+        if (result.needsSetup) {
+          setAuthStatus({ configured: false, source: 'unset', hasFirebaseEmailHint: false });
+          setLoginError('Defina a senha inicial para liberar o painel.');
+        } else {
+          setLoginError(result.error);
+        }
+        return;
+      }
+      setAdminToken(result.data.token);
+      if (result.data.firebaseEmail) {
+        signInWithEmail(result.data.firebaseEmail, passwordInput).catch(() => {});
+      }
+      setPasswordInput('');
+      setConfirmPasswordInput('');
       setShowLoginModal(false);
       setMode('admin');
-    } catch (err) {
-      const errCode = (err as { code?: string })?.code || '';
-      const msg = err instanceof Error ? err.message : String(err);
-      const isTopWindow = typeof window !== 'undefined' && window.self === window.top;
-
-      if (
-        errCode === 'auth/popup-closed-by-user' ||
-        errCode === 'auth/cancelled-popup-request' ||
-        msg.includes('popup-closed-by-user') ||
-        msg.includes('cancelled-popup-request')
-      ) {
-        setLoginError('Login cancelado. Clique novamente para entrar com sua conta Google.');
-      } else if (
-        errCode === 'auth/unauthorized-domain' ||
-        msg.includes('unauthorized-domain')
-      ) {
-        setLoginErrorCode('unauthorized-domain');
-        const currentHost = typeof window !== 'undefined' ? window.location.hostname : 'seu-site.vercel.app';
-        setLoginError(
-          `Domínio não autorizado (${currentHost}). Adicione este domínio em Firebase Console > Authentication > Configurações > Domínios autorizados.`
-        );
-      } else if (
-        errCode === 'auth/popup-blocked' ||
-        errCode === 'auth/operation-not-supported-in-this-environment' ||
-        msg.includes('popup-blocked')
-      ) {
-        if (isTopWindow) {
-          try {
-            await signInWithGoogleRedirect();
-            return;
-          } catch (redirectErr) {
-            const redirectCode = (redirectErr as { code?: string })?.code || '';
-            setLoginErrorCode('popup-blocked');
-            setLoginError(
-              `O navegador bloqueou o popup de login (${redirectCode || 'popup-blocked'}). Permita popups para este site e tente novamente.`
-            );
-          }
-        } else {
-          setLoginErrorCode('popup-blocked');
-          setLoginError(
-            'O navegador bloqueou a janela do Google. Permita popups para este site e tente novamente.'
-          );
-        }
-      } else if (
-        errCode === 'auth/network-request-failed' ||
-        msg.includes('network-request-failed')
-      ) {
-        setLoginError('Falha de rede ao conectar com o Google. Verifique sua internet e tente novamente.');
-      } else {
-        setLoginError(
-          `Não foi possível autenticar com o Google (${errCode || 'erro inesperado'}). Tente novamente.`
-        );
-      }
+    } catch {
+      setLoginError('Não foi possível validar a senha no servidor. Tente novamente.');
     } finally {
       setAuthBusy(false);
     }
   };
 
+  // Optional Firebase Cloud Sync handlers inside Admin Panel
+  const handleGoogleSignIn = async () => {
+    setCloudSyncBusy(true);
+    setCloudError(null);
+    setCloudNotice(null);
+    setLoginErrorCode(null);
+    try {
+      const user = await signInWithGoogle();
+      if (!user.emailVerified) {
+        setCloudError('Sua conta Google precisa ter o e-mail verificado.');
+        return;
+      }
+      setShowCloudPanel(false);
+    } catch (err) {
+      const errCode = (err as { code?: string })?.code || '';
+      const msg = err instanceof Error ? err.message : String(err);
+      const isTopWindow = typeof window !== 'undefined' && window.self === window.top;
+
+      if (errCode === 'auth/unauthorized-domain' || msg.includes('unauthorized-domain')) {
+        setLoginErrorCode('unauthorized-domain');
+        const currentHost =
+          typeof window !== 'undefined' ? window.location.hostname : 'seu-site.vercel.app';
+        setCloudError(
+          `Domínio (${currentHost}) não autorizado no Firebase para login Google.`
+        );
+      } else if (
+        errCode === 'auth/popup-blocked' ||
+        errCode === 'auth/operation-not-supported-in-this-environment'
+      ) {
+        if (isTopWindow) {
+          await signInWithGoogleRedirect().catch(() => {
+            setCloudError('O navegador bloqueou o popup do Google.');
+          });
+        } else {
+          setCloudError('Permita popups no navegador para conectar o Google.');
+        }
+      } else if (
+        errCode === 'auth/popup-closed-by-user' ||
+        errCode === 'auth/cancelled-popup-request'
+      ) {
+        setCloudError('Janela do Google fechada antes de concluir.');
+      } else {
+        setCloudError(`Não foi possível conectar ao Google (${errCode || 'erro'}).`);
+      }
+    } finally {
+      setCloudSyncBusy(false);
+    }
+  };
+
+  const handleCloudEmailSignIn = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!cloudEmail.trim() || !cloudPassword) {
+      setCloudError('Informe o e-mail e a senha do Firebase.');
+      return;
+    }
+    setCloudSyncBusy(true);
+    setCloudError(null);
+    setCloudNotice(null);
+    try {
+      const user = await signInWithEmail(cloudEmail, cloudPassword);
+      setCloudPassword('');
+      if (!user.emailVerified) {
+        setCloudNotice(
+          'Conta conectada, mas o e-mail ainda não foi verificado no Firebase. Clique em "Reenviar verificação".'
+        );
+      } else {
+        setShowCloudPanel(false);
+      }
+    } catch (err) {
+      const code = (err as { code?: string })?.code || '';
+      if (code === 'auth/operation-not-allowed') {
+        setCloudError(
+          'O provedor E-mail/Senha ainda não está ativado no Firebase Console > Authentication > Sign-in method.'
+        );
+      } else if (code === 'auth/invalid-credential' || code === 'auth/wrong-password' || code === 'auth/user-not-found') {
+        setCloudError('E-mail ou senha inválidos no Firebase Authentication.');
+      } else {
+        setCloudError(`Falha ao conectar (${code || 'erro inesperado'}).`);
+      }
+    } finally {
+      setCloudSyncBusy(false);
+    }
+  };
+
+  const handlePublishLocalChangesToCloud = async () => {
+    if (!isFirebaseAdmin) return;
+    setCloudSyncBusy(true);
+    try {
+      await Promise.all([
+        saveConfigToFirestore(config),
+        saveSectorsToFirestore(sectors),
+        saveBioLinksToFirestore(links),
+      ]);
+      setPendingCloudChanges(false);
+      setCloudNotice('Alterações locais publicadas na nuvem do Firebase!');
+    } catch {
+      setCloudError('Erro ao enviar alterações para a nuvem.');
+    } finally {
+      setCloudSyncBusy(false);
+    }
+  };
+
   const handleAdminLogout = async () => {
+    setAdminToken(null);
+    setPasswordInput('');
+    setConfirmPasswordInput('');
     try {
       await signOutFirebase();
     } catch (err) {
@@ -642,7 +884,7 @@ export default function App() {
           />
 
           <main className="flex-1 w-full pb-20">
-            {!authReady ? (
+            {!isAdmin && !authReady ? (
               <div className="max-w-md mx-auto mt-16 p-6 text-center flex flex-col items-center gap-3">
                 <div className="w-10 h-10 rounded-full border-2 border-[#10b981] border-t-transparent animate-spin" />
                 <p className="text-sm font-medium text-slate-600">
@@ -652,30 +894,26 @@ export default function App() {
             ) : !isAdmin ? (
               <div className="max-w-md mx-auto mt-12 p-6 rounded-2xl bg-white border border-slate-200 shadow-xs text-center flex flex-col items-center gap-3">
                 <div className="w-12 h-12 rounded-xl bg-amber-50 text-amber-600 flex items-center justify-center">
-                  <span className="material-symbols-outlined text-[28px]">gpp_maybe</span>
+                  <span className="material-symbols-outlined text-[28px]">lock</span>
                 </div>
                 <h2 className="font-display font-bold text-lg text-[#0b1c30]">
                   Acesso Restrito
                 </h2>
                 <p className="text-xs text-slate-600 leading-relaxed">
-                  {authUser?.email
-                    ? `A conta (${authUser.email}) não tem permissão de administrador para editar este painel.`
-                    : 'Faça login com uma conta autorizada para gerenciar este painel.'}
+                  Digite a senha do painel para gerenciar leads, links e configurações.
                 </p>
                 <div className="flex items-center gap-2 pt-2">
-                  {authUser && (
-                    <button
-                      type="button"
-                      onClick={handleAdminLogout}
-                      className="h-10 px-4 rounded-xl bg-slate-100 hover:bg-slate-200 text-xs font-semibold text-[#0b1c30] cursor-pointer"
-                    >
-                      Sair
-                    </button>
-                  )}
+                  <button
+                    type="button"
+                    onClick={handleRequestAdmin}
+                    className="h-10 px-4 rounded-xl bg-[#0b1c30] hover:bg-slate-800 text-white text-xs font-semibold cursor-pointer"
+                  >
+                    Digitar Senha
+                  </button>
                   <button
                     type="button"
                     onClick={() => setMode('bio')}
-                    className="h-10 px-4 rounded-xl bg-[#10b981] hover:bg-[#059669] text-white text-xs font-semibold cursor-pointer"
+                    className="h-10 px-4 rounded-xl bg-slate-100 hover:bg-slate-200 text-[#0b1c30] text-xs font-semibold cursor-pointer"
                   >
                     Voltar à Bio
                   </button>
@@ -683,6 +921,178 @@ export default function App() {
               </div>
             ) : (
               <>
+                {/* Optional Non-Blocking Firebase Cloud Sync Banner */}
+                {!isFirebaseAdmin ? (
+                  <div className="max-w-4xl mx-auto px-4 pt-4">
+                    <div className="p-3.5 rounded-xl bg-[#e5eeff]/80 border border-[#0051d5]/15 flex flex-col gap-2.5">
+                      <div className="flex flex-wrap items-center justify-between gap-2">
+                        <div className="flex items-center gap-2 min-w-0">
+                          <span className="material-symbols-outlined text-[18px] text-[#0051d5] shrink-0">
+                            cloud_off
+                          </span>
+                          <p className="text-xs text-[#0b1c30] leading-snug">
+                            <span className="font-semibold">Conectado por senha (modo local).</span>{' '}
+                            {authUser && !authUser.emailVerified
+                              ? `Conta ${authUser.email} aguardando verificação de e-mail.`
+                              : authUser && !isAuthorizedAdminEmail(authUser.email)
+                              ? `Conta ${authUser.email} não autorizada no Firebase.`
+                              : 'Para sincronizar leads na nuvem entre aparelhos, conecte o Firebase (opcional).'}
+                          </p>
+                        </div>
+
+                        <div className="flex items-center gap-2 shrink-0">
+                          {authUser && !authUser.emailVerified ? (
+                            <>
+                              <button
+                                type="button"
+                                disabled={cloudSyncBusy}
+                                onClick={() => {
+                                  setCloudSyncBusy(true);
+                                  sendVerificationToCurrentUser()
+                                    .then(() =>
+                                      setCloudNotice(
+                                        'E-mail de verificação enviado! Confirme o link e clique em Atualizar.'
+                                      )
+                                    )
+                                    .catch(() =>
+                                      setCloudError('Não foi possível enviar o e-mail de verificação.')
+                                    )
+                                    .finally(() => setCloudSyncBusy(false));
+                                }}
+                                className="h-8 px-3 rounded-lg bg-[#0051d5] hover:bg-[#0040aa] text-white text-[11px] font-semibold cursor-pointer"
+                              >
+                                Reenviar verificação
+                              </button>
+                              <button
+                                type="button"
+                                disabled={cloudSyncBusy}
+                                onClick={() => {
+                                  setCloudSyncBusy(true);
+                                  reloadCurrentUser()
+                                    .then((u) => {
+                                      if (u) setAuthUser({ ...u } as User);
+                                    })
+                                    .finally(() => setCloudSyncBusy(false));
+                                }}
+                                className="h-8 px-3 rounded-lg bg-white border border-slate-200 text-[#0b1c30] text-[11px] font-semibold cursor-pointer"
+                              >
+                                Atualizar
+                              </button>
+                            </>
+                          ) : (
+                            <button
+                              type="button"
+                              onClick={() => setShowCloudPanel((v) => !v)}
+                              className="h-8 px-3 rounded-lg bg-white hover:bg-slate-50 border border-[#0051d5]/25 text-[#0051d5] text-[11px] font-semibold cursor-pointer"
+                            >
+                              {showCloudPanel ? 'Ocultar Nuvem' : 'Sincronizar Nuvem'}
+                            </button>
+                          )}
+                        </div>
+                      </div>
+
+                      {cloudError && (
+                        <div className="p-2.5 rounded-lg bg-red-50 border border-red-200 text-red-800 text-[11px] flex flex-col gap-1.5">
+                          <span>{cloudError}</span>
+                          {loginErrorCode === 'unauthorized-domain' && typeof window !== 'undefined' && (
+                            <div className="flex items-center justify-between gap-2 bg-white px-2 py-1 rounded border border-red-200">
+                              <code className="text-[11px] font-mono text-[#0b1c30] truncate">
+                                {window.location.hostname}
+                              </code>
+                              <button
+                                type="button"
+                                onClick={() => {
+                                  navigator.clipboard.writeText(window.location.hostname).catch(() => {});
+                                  setCopiedDomain(true);
+                                  setTimeout(() => setCopiedDomain(false), 2000);
+                                }}
+                                className="text-[11px] font-bold text-[#0051d5] hover:underline shrink-0 cursor-pointer"
+                              >
+                                {copiedDomain ? 'Copiado!' : 'Copiar'}
+                              </button>
+                            </div>
+                          )}
+                        </div>
+                      )}
+
+                      {cloudNotice && (
+                        <div className="p-2.5 rounded-lg bg-emerald-50 border border-emerald-200 text-emerald-800 text-[11px]">
+                          {cloudNotice}
+                        </div>
+                      )}
+
+                      {showCloudPanel && (
+                        <div className="pt-2 border-t border-[#0051d5]/15 grid grid-cols-1 sm:grid-cols-2 gap-3">
+                          <form onSubmit={handleCloudEmailSignIn} className="flex flex-col gap-2">
+                            <span className="text-[11px] font-semibold text-[#0b1c30]">
+                              Conectar Firebase por E-mail e Senha
+                            </span>
+                            <input
+                              type="email"
+                              value={cloudEmail}
+                              onChange={(e) => setCloudEmail(e.target.value)}
+                              placeholder="E-mail administrador"
+                              className="h-9 px-3 rounded-lg bg-white border border-slate-200 text-xs text-[#0b1c30]"
+                            />
+                            <input
+                              type="password"
+                              value={cloudPassword}
+                              onChange={(e) => setCloudPassword(e.target.value)}
+                              placeholder="Senha do Firebase"
+                              className="h-9 px-3 rounded-lg bg-white border border-slate-200 text-xs text-[#0b1c30]"
+                            />
+                            <button
+                              type="submit"
+                              disabled={cloudSyncBusy}
+                              className="h-9 rounded-lg bg-[#0b1c30] hover:bg-slate-800 text-white text-xs font-semibold cursor-pointer"
+                            >
+                              {cloudSyncBusy ? 'Conectando...' : 'Conectar E-mail'}
+                            </button>
+                          </form>
+
+                          <div className="flex flex-col justify-between gap-2 bg-white/70 p-3 rounded-lg border border-slate-200/80">
+                            <div className="flex flex-col gap-1">
+                              <span className="text-[11px] font-semibold text-[#0b1c30]">
+                                Ou conectar com Google
+                              </span>
+                              <p className="text-[11px] text-slate-600 leading-relaxed">
+                                Requer domínio liberado em Firebase Console ({firebaseConfig.projectId}).
+                              </p>
+                            </div>
+                            <button
+                              type="button"
+                              disabled={cloudSyncBusy}
+                              onClick={handleGoogleSignIn}
+                              className="h-9 px-3 rounded-lg bg-white hover:bg-slate-50 border border-slate-300 text-[#0b1c30] text-xs font-semibold flex items-center justify-center gap-1.5 cursor-pointer"
+                            >
+                              <span className="material-symbols-outlined text-[16px]">login</span>
+                              <span>Conectar Google</span>
+                            </button>
+                          </div>
+                        </div>
+                      )}
+                    </div>
+                  </div>
+                ) : (
+                  pendingCloudChanges && (
+                    <div className="max-w-4xl mx-auto px-4 pt-4">
+                      <div className="p-3 rounded-xl bg-emerald-50 border border-emerald-200 flex items-center justify-between gap-3">
+                        <span className="text-xs text-emerald-900 font-medium">
+                          Você editou configurações enquanto estava desconectado da nuvem. Deseja publicar agora?
+                        </span>
+                        <button
+                          type="button"
+                          disabled={cloudSyncBusy}
+                          onClick={handlePublishLocalChangesToCloud}
+                          className="h-8 px-3 rounded-lg bg-[#006c49] hover:bg-[#00553a] text-white text-xs font-semibold shrink-0 cursor-pointer"
+                        >
+                          {cloudSyncBusy ? 'Publicando...' : 'Publicar na Nuvem'}
+                        </button>
+                      </div>
+                    </div>
+                  )
+                )}
+
                 {adminTab === 'contacts' && (
                   <AdminContacts
                     config={config}
@@ -744,61 +1154,92 @@ export default function App() {
         </div>
       )}
 
-      {/* Firebase Google Authentication Modal */}
+      {/* Simple Password-Only Admin Login / First-Run Setup Modal */}
       {showLoginModal && (
         <div className="fixed inset-0 z-50 bg-black/60 backdrop-blur-xs flex items-center justify-center p-4">
-          <div className="bg-white rounded-2xl p-6 max-w-sm w-full shadow-2xl flex flex-col gap-4 border border-slate-100">
+          <form
+            onSubmit={handlePasswordSubmit}
+            className="bg-white rounded-2xl p-6 max-w-sm w-full shadow-2xl flex flex-col gap-4 border border-slate-100"
+          >
             <div className="flex flex-col items-center text-center gap-2">
               <div className="w-12 h-12 rounded-full bg-[#10b981]/15 text-[#006c49] flex items-center justify-center">
                 <span
                   className="material-symbols-outlined text-[26px]"
                   style={{ fontVariationSettings: "'FILL' 1" }}
                 >
-                  admin_panel_settings
+                  {authStatus && !authStatus.configured ? 'vpn_key' : 'lock'}
                 </span>
               </div>
               <h2 className="font-display font-semibold text-lg text-[#0b1c30]">
-                Painel Administrativo
+                {authStatus && !authStatus.configured
+                  ? 'Definir Senha do Painel'
+                  : 'Painel Administrativo'}
               </h2>
               <p className="text-xs text-[#3c4a42] leading-relaxed">
-                Entre com sua conta Google autorizada para gerenciar leads, links da Bio e configurações.
+                {authStatus && !authStatus.configured
+                  ? 'Primeiro acesso: crie a senha simples que será usada para entrar no painel.'
+                  : 'Digite a senha de acesso para gerenciar leads, links da Bio e configurações.'}
               </p>
             </div>
 
             {loginError && (
-              <div className="p-3 rounded-xl bg-red-50 text-red-800 text-xs flex flex-col gap-2 border border-red-200">
-                <div className="flex items-start gap-1.5">
-                  <span className="material-symbols-outlined text-[16px] shrink-0 mt-0.5 text-red-600">error</span>
-                  <span className="leading-relaxed">{loginError}</span>
+              <div className="p-3 rounded-xl bg-red-50 text-red-800 text-xs flex items-start gap-1.5 border border-red-200">
+                <span className="material-symbols-outlined text-[16px] shrink-0 mt-0.5 text-red-600">
+                  error
+                </span>
+                <span className="leading-relaxed">{loginError}</span>
+              </div>
+            )}
+
+            {statusLoading ? (
+              <div className="py-4 flex items-center justify-center gap-2 text-xs text-slate-500">
+                <div className="w-4 h-4 rounded-full border-2 border-[#10b981] border-t-transparent animate-spin" />
+                <span>Verificando acesso...</span>
+              </div>
+            ) : (
+              <div className="flex flex-col gap-3">
+                <div className="flex flex-col gap-1">
+                  <label className="text-[11px] font-semibold text-[#3c4a42]">
+                    {authStatus && !authStatus.configured ? 'Nova senha' : 'Senha de acesso'}
+                  </label>
+                  <div className="relative">
+                    <input
+                      type={showPasswordText ? 'text' : 'password'}
+                      autoFocus
+                      autoComplete={
+                        authStatus && !authStatus.configured ? 'new-password' : 'current-password'
+                      }
+                      value={passwordInput}
+                      onChange={(e) => setPasswordInput(e.target.value)}
+                      placeholder="Digite sua senha"
+                      className="w-full h-11 pl-3.5 pr-10 rounded-xl bg-[#f8f9ff] border border-slate-200 focus:border-[#10b981] focus:outline-hidden text-sm text-[#0b1c30]"
+                    />
+                    <button
+                      type="button"
+                      onClick={() => setShowPasswordText((v) => !v)}
+                      className="absolute right-2.5 top-1/2 -translate-y-1/2 text-slate-400 hover:text-slate-700 cursor-pointer"
+                      aria-label={showPasswordText ? 'Ocultar senha' : 'Mostrar senha'}
+                    >
+                      <span className="material-symbols-outlined text-[18px]">
+                        {showPasswordText ? 'visibility_off' : 'visibility'}
+                      </span>
+                    </button>
+                  </div>
                 </div>
 
-                {loginErrorCode === 'unauthorized-domain' && typeof window !== 'undefined' && (
-                  <div className="flex flex-col gap-2 pt-1 border-t border-red-200/70">
-                    <div className="flex items-center justify-between gap-2 bg-white px-2.5 py-1.5 rounded-lg border border-red-200">
-                      <code className="text-[11px] font-mono text-[#0b1c30] truncate">
-                        {window.location.hostname}
-                      </code>
-                      <button
-                        type="button"
-                        onClick={() => {
-                          navigator.clipboard.writeText(window.location.hostname).catch(() => {});
-                          setCopiedDomain(true);
-                          setTimeout(() => setCopiedDomain(false), 2000);
-                        }}
-                        className="text-[11px] font-bold text-[#0051d5] hover:underline shrink-0 cursor-pointer"
-                      >
-                        {copiedDomain ? 'Copiado!' : 'Copiar'}
-                      </button>
-                    </div>
-                    <a
-                      href={`https://console.firebase.google.com/project/${firebaseConfig.projectId}/authentication/settings`}
-                      target="_blank"
-                      rel="noopener noreferrer"
-                      className="w-full h-8 rounded-lg bg-red-600 hover:bg-red-700 text-white text-[11px] font-semibold flex items-center justify-center gap-1"
-                    >
-                      <span>Abrir Domínios Autorizados no Firebase</span>
-                      <span className="material-symbols-outlined text-[14px]">open_in_new</span>
-                    </a>
+                {authStatus && !authStatus.configured && (
+                  <div className="flex flex-col gap-1">
+                    <label className="text-[11px] font-semibold text-[#3c4a42]">
+                      Confirmar senha
+                    </label>
+                    <input
+                      type={showPasswordText ? 'text' : 'password'}
+                      autoComplete="new-password"
+                      value={confirmPasswordInput}
+                      onChange={(e) => setConfirmPasswordInput(e.target.value)}
+                      placeholder="Repita a senha"
+                      className="w-full h-11 px-3.5 rounded-xl bg-[#f8f9ff] border border-slate-200 focus:border-[#10b981] focus:outline-hidden text-sm text-[#0b1c30]"
+                    />
                   </div>
                 )}
               </div>
@@ -806,38 +1247,29 @@ export default function App() {
 
             <div className="flex flex-col gap-2 pt-1">
               <button
-                type="button"
-                disabled={authBusy}
-                onClick={handleGoogleSignIn}
+                type="submit"
+                disabled={authBusy || statusLoading}
                 className="w-full h-11 rounded-xl bg-[#0b1c30] hover:bg-slate-800 disabled:opacity-60 text-white font-semibold text-xs flex items-center justify-center gap-2 shadow-xs active:scale-[0.98] transition-all cursor-pointer"
               >
-                <span className="material-symbols-outlined text-[18px]">login</span>
-                <span>{authBusy ? 'Conectando ao Google...' : 'Entrar com Google'}</span>
+                <span className="material-symbols-outlined text-[18px]">
+                  {authStatus && !authStatus.configured ? 'check_circle' : 'login'}
+                </span>
+                <span>
+                  {authBusy
+                    ? 'Entrando...'
+                    : authStatus && !authStatus.configured
+                    ? 'Salvar senha e entrar'
+                    : 'Entrar no Painel'}
+                </span>
               </button>
-
-              {typeof window !== 'undefined' && window.self === window.top && (
-                <button
-                  type="button"
-                  disabled={authBusy}
-                  onClick={() => {
-                    setAuthBusy(true);
-                    setLoginError('');
-                    signInWithGoogleRedirect().catch(() => {
-                      setAuthBusy(false);
-                      setLoginError('Não foi possível iniciar o redirecionamento com o Google.');
-                    });
-                  }}
-                  className="w-full h-9 rounded-xl bg-[#e5eeff] hover:bg-[#dce9ff] disabled:opacity-60 text-[#0051d5] font-semibold text-xs transition-colors cursor-pointer"
-                >
-                  Alternativa: entrar por redirecionamento
-                </button>
-              )}
 
               <button
                 type="button"
                 disabled={authBusy}
                 onClick={() => {
                   setShowLoginModal(false);
+                  setPasswordInput('');
+                  setConfirmPasswordInput('');
                   setLoginError('');
                   setLoginErrorCode(null);
                 }}
@@ -846,7 +1278,7 @@ export default function App() {
                 Cancelar e voltar
               </button>
             </div>
-          </div>
+          </form>
         </div>
       )}
     </div>

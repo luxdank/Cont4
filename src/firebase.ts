@@ -5,6 +5,8 @@ import {
   signInWithPopup,
   signInWithRedirect,
   getRedirectResult,
+  signInWithEmailAndPassword,
+  sendEmailVerification,
   signOut,
   User,
 } from 'firebase/auth';
@@ -55,6 +57,23 @@ export async function signInWithGoogleRedirect(): Promise<void> {
 export async function resolveGoogleRedirectResult(): Promise<User | null> {
   const result = await getRedirectResult(auth);
   return result?.user ?? null;
+}
+
+export async function signInWithEmail(email: string, password: string): Promise<User> {
+  const result = await signInWithEmailAndPassword(auth, email.trim(), password);
+  return result.user;
+}
+
+export async function sendVerificationToCurrentUser(): Promise<void> {
+  if (auth.currentUser && !auth.currentUser.emailVerified) {
+    await sendEmailVerification(auth.currentUser);
+  }
+}
+
+export async function reloadCurrentUser(): Promise<User | null> {
+  if (!auth.currentUser) return null;
+  await auth.currentUser.reload();
+  return auth.currentUser;
 }
 
 export async function signOutFirebase(): Promise<void> {
