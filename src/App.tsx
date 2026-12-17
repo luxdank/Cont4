@@ -7,15 +7,11 @@ import React, { useState, useEffect, useMemo, useRef } from 'react';
 import { onAuthStateChanged, User } from 'firebase/auth';
 import {
   auth,
-  signInWithGoogle,
-  signInWithGoogleRedirect,
-  resolveGoogleRedirectResult,
   signInWithEmail,
   sendVerificationToCurrentUser,
   reloadCurrentUser,
   signOutFirebase,
 } from './firebase';
-import firebaseConfig from '../firebase-applet-config.json';
 import {
   AdminAuthStatus,
   fetchAdminAuthStatus,
@@ -109,8 +105,6 @@ export default function App() {
   const [authReady, setAuthReady] = useState(false);
   const [authBusy, setAuthBusy] = useState(false);
   const [loginError, setLoginError] = useState('');
-  const [loginErrorCode, setLoginErrorCode] = useState<string | null>(null);
-  const [copiedDomain, setCopiedDomain] = useState(false);
   const [showLoginModal, setShowLoginModal] = useState(false);
 
   const [showCloudPanel, setShowCloudPanel] = useState(false);
@@ -172,15 +166,6 @@ export default function App() {
         bootstrappedUidRef.current = null;
       }
     });
-
-    resolveGoogleRedirectResult()
-      .then((redirectUser) => {
-        if (redirectUser?.emailVerified) {
-          setShowLoginModal(false);
-          setMode('admin');
-        }
-      })
-      .catch(() => {});
 
     return () => {
       unsub();
@@ -625,7 +610,6 @@ export default function App() {
     setConfirmPasswordInput('');
     setShowPasswordText(false);
     setLoginError('');
-    setLoginErrorCode(null);
     setShowLoginModal(true);
     setStatusLoading(true);
     try {
@@ -641,7 +625,6 @@ export default function App() {
   const handlePasswordSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
     setLoginError('');
-    setLoginErrorCode(null);
 
     const needsInitialSetup = authStatus !== null && !authStatus.configured;
 
@@ -710,55 +693,6 @@ export default function App() {
     }
   };
 
-  // Optional Firebase Cloud Sync handlers inside Admin Panel
-  const handleGoogleSignIn = async () => {
-    setCloudSyncBusy(true);
-    setCloudError(null);
-    setCloudNotice(null);
-    setLoginErrorCode(null);
-    try {
-      const user = await signInWithGoogle();
-      if (!user.emailVerified) {
-        setCloudError('Sua conta Google precisa ter o e-mail verificado.');
-        return;
-      }
-      setShowCloudPanel(false);
-    } catch (err) {
-      const errCode = (err as { code?: string })?.code || '';
-      const msg = err instanceof Error ? err.message : String(err);
-      const isTopWindow = typeof window !== 'undefined' && window.self === window.top;
-
-      if (errCode === 'auth/unauthorized-domain' || msg.includes('unauthorized-domain')) {
-        setLoginErrorCode('unauthorized-domain');
-        const currentHost =
-          typeof window !== 'undefined' ? window.location.hostname : 'seu-site.vercel.app';
-        setCloudError(
-          `Domínio (${currentHost}) não autorizado no Firebase para login Google.`
-        );
-      } else if (
-        errCode === 'auth/popup-blocked' ||
-        errCode === 'auth/operation-not-supported-in-this-environment'
-      ) {
-        if (isTopWindow) {
-          await signInWithGoogleRedirect().catch(() => {
-            setCloudError('O navegador bloqueou o popup do Google.');
-          });
-        } else {
-          setCloudError('Permita popups no navegador para conectar o Google.');
-        }
-      } else if (
-        errCode === 'auth/popup-closed-by-user' ||
-        errCode === 'auth/cancelled-popup-request'
-      ) {
-        setCloudError('Janela do Google fechada antes de concluir.');
-      } else {
-        setCloudError(`Não foi possível conectar ao Google (${errCode || 'erro'}).`);
-      }
-    } finally {
-      setCloudSyncBusy(false);
-    }
-  };
-
   const handleCloudEmailSignIn = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!cloudEmail.trim() || !cloudPassword) {
@@ -784,7 +718,11 @@ export default function App() {
         setCloudError(
           'O provedor E-mail/Senha ainda não está ativado no Firebase Console > Authentication > Sign-in method.'
         );
-      } else if (code === 'auth/invalid-credential' || code === 'auth/wrong-password' || code === 'auth/user-not-found') {
+      } else if (
+        code === 'auth/invalid-credential' ||
+        code === 'auth/wrong-password' ||
+        code === 'auth/user-not-found'
+      ) {
         setCloudError('E-mail ou senha inválidos no Firebase Authentication.');
       } else {
         setCloudError(`Falha ao conectar (${code || 'erro inesperado'}).`);
@@ -921,7 +859,7 @@ export default function App() {
               </div>
             ) : (
               <>
-                {/* Optional Non-Blocking Firebase Cloud Sync Banner */}
+                {/* Optional Cloud Sync Banner (Email/Password only, zero Google login) */}
                 {!isFirebaseAdmin ? (
                   <div className="max-w-4xl mx-auto px-4 pt-4">
                     <div className="p-3.5 rounded-xl bg-[#e5eeff]/80 border border-[#0051d5]/15 flex flex-col gap-2.5">
@@ -936,7 +874,7 @@ export default function App() {
                               ? `Conta ${authUser.email} aguardando verificação de e-mail.`
                               : authUser && !isAuthorizedAdminEmail(authUser.email)
                               ? `Conta ${authUser.email} não autorizada no Firebase.`
-                              : 'Para sincronizar leads na nuvem entre aparelhos, conecte o Firebase (opcional).'}
+                              : 'Para sincronizar leads na nuvem entre aparelhos, conecte via E-mail/Senha (opcional).'}
                           </p>
                         </div>
 
@@ -992,26 +930,8 @@ export default function App() {
                       </div>
 
                       {cloudError && (
-                        <div className="p-2.5 rounded-lg bg-red-50 border border-red-200 text-red-800 text-[11px] flex flex-col gap-1.5">
-                          <span>{cloudError}</span>
-                          {loginErrorCode === 'unauthorized-domain' && typeof window !== 'undefined' && (
-                            <div className="flex items-center justify-between gap-2 bg-white px-2 py-1 rounded border border-red-200">
-                              <code className="text-[11px] font-mono text-[#0b1c30] truncate">
-                                {window.location.hostname}
-                              </code>
-                              <button
-                                type="button"
-                                onClick={() => {
-                                  navigator.clipboard.writeText(window.location.hostname).catch(() => {});
-                                  setCopiedDomain(true);
-                                  setTimeout(() => setCopiedDomain(false), 2000);
-                                }}
-                                className="text-[11px] font-bold text-[#0051d5] hover:underline shrink-0 cursor-pointer"
-                              >
-                                {copiedDomain ? 'Copiado!' : 'Copiar'}
-                              </button>
-                            </div>
-                          )}
+                        <div className="p-2.5 rounded-lg bg-red-50 border border-red-200 text-red-800 text-[11px]">
+                          {cloudError}
                         </div>
                       )}
 
@@ -1022,54 +942,32 @@ export default function App() {
                       )}
 
                       {showCloudPanel && (
-                        <div className="pt-2 border-t border-[#0051d5]/15 grid grid-cols-1 sm:grid-cols-2 gap-3">
-                          <form onSubmit={handleCloudEmailSignIn} className="flex flex-col gap-2">
-                            <span className="text-[11px] font-semibold text-[#0b1c30]">
-                              Conectar Firebase por E-mail e Senha
-                            </span>
-                            <input
-                              type="email"
-                              value={cloudEmail}
-                              onChange={(e) => setCloudEmail(e.target.value)}
-                              placeholder="E-mail administrador"
-                              className="h-9 px-3 rounded-lg bg-white border border-slate-200 text-xs text-[#0b1c30]"
-                            />
-                            <input
-                              type="password"
-                              value={cloudPassword}
-                              onChange={(e) => setCloudPassword(e.target.value)}
-                              placeholder="Senha do Firebase"
-                              className="h-9 px-3 rounded-lg bg-white border border-slate-200 text-xs text-[#0b1c30]"
-                            />
-                            <button
-                              type="submit"
-                              disabled={cloudSyncBusy}
-                              className="h-9 rounded-lg bg-[#0b1c30] hover:bg-slate-800 text-white text-xs font-semibold cursor-pointer"
-                            >
-                              {cloudSyncBusy ? 'Conectando...' : 'Conectar E-mail'}
-                            </button>
-                          </form>
-
-                          <div className="flex flex-col justify-between gap-2 bg-white/70 p-3 rounded-lg border border-slate-200/80">
-                            <div className="flex flex-col gap-1">
-                              <span className="text-[11px] font-semibold text-[#0b1c30]">
-                                Ou conectar com Google
-                              </span>
-                              <p className="text-[11px] text-slate-600 leading-relaxed">
-                                Requer domínio liberado em Firebase Console ({firebaseConfig.projectId}).
-                              </p>
-                            </div>
-                            <button
-                              type="button"
-                              disabled={cloudSyncBusy}
-                              onClick={handleGoogleSignIn}
-                              className="h-9 px-3 rounded-lg bg-white hover:bg-slate-50 border border-slate-300 text-[#0b1c30] text-xs font-semibold flex items-center justify-center gap-1.5 cursor-pointer"
-                            >
-                              <span className="material-symbols-outlined text-[16px]">login</span>
-                              <span>Conectar Google</span>
-                            </button>
-                          </div>
-                        </div>
+                        <form
+                          onSubmit={handleCloudEmailSignIn}
+                          className="pt-2 border-t border-[#0051d5]/15 grid grid-cols-1 sm:grid-cols-3 gap-2"
+                        >
+                          <input
+                            type="email"
+                            value={cloudEmail}
+                            onChange={(e) => setCloudEmail(e.target.value)}
+                            placeholder="E-mail administrador"
+                            className="h-9 px-3 rounded-lg bg-white border border-slate-200 text-xs text-[#0b1c30]"
+                          />
+                          <input
+                            type="password"
+                            value={cloudPassword}
+                            onChange={(e) => setCloudPassword(e.target.value)}
+                            placeholder="Senha do Firebase"
+                            className="h-9 px-3 rounded-lg bg-white border border-slate-200 text-xs text-[#0b1c30]"
+                          />
+                          <button
+                            type="submit"
+                            disabled={cloudSyncBusy}
+                            className="h-9 rounded-lg bg-[#0b1c30] hover:bg-slate-800 text-white text-xs font-semibold cursor-pointer"
+                          >
+                            {cloudSyncBusy ? 'Conectando...' : 'Conectar Nuvem'}
+                          </button>
+                        </form>
                       )}
                     </div>
                   </div>
@@ -1154,7 +1052,7 @@ export default function App() {
         </div>
       )}
 
-      {/* Simple Password-Only Admin Login / First-Run Setup Modal */}
+      {/* Simple Password-Only Admin Login Modal (Zero Google Login) */}
       {showLoginModal && (
         <div className="fixed inset-0 z-50 bg-black/60 backdrop-blur-xs flex items-center justify-center p-4">
           <form
@@ -1177,7 +1075,7 @@ export default function App() {
               </h2>
               <p className="text-xs text-[#3c4a42] leading-relaxed">
                 {authStatus && !authStatus.configured
-                  ? 'Primeiro acesso: crie a senha simples que será usada para entrar no painel.'
+                  ? 'Primeiro acesso: defina a senha simples ou configure ADMIN_PASSWORD nas variáveis do servidor.'
                   : 'Digite a senha de acesso para gerenciar leads, links da Bio e configurações.'}
               </p>
             </div>
@@ -1271,7 +1169,6 @@ export default function App() {
                   setPasswordInput('');
                   setConfirmPasswordInput('');
                   setLoginError('');
-                  setLoginErrorCode(null);
                 }}
                 className="w-full h-9 rounded-xl bg-slate-100 hover:bg-slate-200 text-[#3c4a42] font-semibold text-xs transition-colors cursor-pointer"
               >

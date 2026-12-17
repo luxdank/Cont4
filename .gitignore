@@ -7,5 +7,4 @@ coverage/
 .env*
 !.env.example
 .admin-pass.json
-.admin-session.key
 

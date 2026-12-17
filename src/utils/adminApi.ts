@@ -37,14 +37,17 @@ export async function setupAdminPassword(password: string): Promise<AdminLoginRe
   return data as AdminLoginResponse;
 }
 
-export async function loginAdminWithPassword(password: string): Promise<{
-  ok: true;
-  data: AdminLoginResponse;
-} | {
-  ok: false;
-  needsSetup?: boolean;
-  error: string;
-}> {
+export async function loginAdminWithPassword(password: string): Promise<
+  | {
+      ok: true;
+      data: AdminLoginResponse;
+    }
+  | {
+      ok: false;
+      needsSetup?: boolean;
+      error: string;
+    }
+> {
   const res = await fetch('/api/admin/login', {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
@@ -82,31 +85,4 @@ export async function verifyAdminSession(token: string): Promise<boolean> {
   } catch {
     return false;
   }
-}
-
-export async function changeAdminPassword(
-  token: string,
-  currentPassword: string,
-  newPassword: string
-): Promise<{ token: string; expiresAt: number }> {
-  const res = await fetch('/api/admin/change-password', {
-    method: 'POST',
-    headers: {
-      'Content-Type': 'application/json',
-      Authorization: `Bearer ${token}`,
-    },
-    body: JSON.stringify({ currentPassword, newPassword }),
-  });
-  const data = (await res.json().catch(() => ({}))) as {
-    token?: string;
-    expiresAt?: number;
-    error?: string;
-  };
-  if (!res.ok || !data.token) {
-    throw new Error(data.error || 'Não foi possível alterar a senha.');
-  }
-  return {
-    token: data.token,
-    expiresAt: data.expiresAt || Date.now() + 12 * 60 * 60 * 1000,
-  };
 }

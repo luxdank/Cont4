@@ -49,6 +49,9 @@ export function getEnvAdminPassword(): string | null {
   const raw = process.env.ADMIN_PASSWORD;
   if (typeof raw !== 'string') return null;
   let cleaned = raw.trim();
+  if (cleaned.startsWith('ADMIN_PASSWORD=')) {
+    cleaned = cleaned.slice('ADMIN_PASSWORD='.length).trim();
+  }
   if (
     (cleaned.startsWith('"') && cleaned.endsWith('"')) ||
     (cleaned.startsWith("'") && cleaned.endsWith("'"))
@@ -62,9 +65,20 @@ export function getEnvAdminPassword(): string | null {
 }
 
 export function getFirebaseAdminEmailHint(): string | null {
-  const email = process.env.FIREBASE_ADMIN_EMAIL;
-  if (typeof email === 'string' && email.trim().includes('@')) {
-    return email.trim();
+  const raw = process.env.FIREBASE_ADMIN_EMAIL;
+  if (typeof raw !== 'string') return null;
+  let email = raw.trim();
+  if (email.startsWith('FIREBASE_ADMIN_EMAIL=')) {
+    email = email.slice('FIREBASE_ADMIN_EMAIL='.length).trim();
+  }
+  if (
+    (email.startsWith('"') && email.endsWith('"')) ||
+    (email.startsWith("'") && email.endsWith("'"))
+  ) {
+    email = email.slice(1, -1).trim();
+  }
+  if (email.includes('@')) {
+    return email;
   }
   return null;
 }
