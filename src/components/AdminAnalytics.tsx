@@ -238,21 +238,16 @@ export const AdminAnalytics: React.FC<AdminAnalyticsProps> = ({
   return (
     <div className="flex flex-col w-full max-w-lg mx-auto pb-32 pt-2 px-4 gap-4">
       {/* Title */}
-      <div className="flex flex-col gap-1.5 mt-1">
+      <div className="flex flex-col gap-1 mt-1">
         <div className="flex items-center justify-between">
           <div>
             <h2 className="font-display font-bold text-xl text-[#0b1c30]">
               Métricas de Conversão
             </h2>
             <p className="text-xs text-[#3c4a42]">
-              Cliques em todos os links e leads sincronizados em tempo real no <strong>Firebase Firestore</strong>.
+              Cliques em links e leads sincronizados para <strong>{config?.name || 'sua empresa'}</strong>.
             </p>
           </div>
-        </div>
-
-        <div className="flex items-center gap-1.5 px-2.5 py-1 rounded-full bg-emerald-50 text-[#006c49] text-[11px] font-semibold border border-emerald-200/80 w-fit">
-          <span className="w-1.5 h-1.5 rounded-full bg-emerald-500 animate-pulse"></span>
-          <span>Todos os links conectados e monitorados no Firebase</span>
         </div>
       </div>
 
@@ -469,10 +464,9 @@ export const AdminAnalytics: React.FC<AdminAnalyticsProps> = ({
               </p>
             </div>
           </div>
-          <div className="flex items-center gap-1 px-2.5 py-1 rounded-full bg-blue-50 text-blue-700 text-xs font-bold border border-blue-200">
-            <span className="w-1.5 h-1.5 rounded-full bg-blue-600 animate-pulse"></span>
-            <span>{totalLinkClicks} cliques</span>
-          </div>
+          <span className="text-xs font-bold font-mono text-blue-700">
+            {totalLinkClicks} cliques
+          </span>
         </div>
 
         {Object.keys(linkClickCounts).length === 0 ? (
@@ -566,10 +560,9 @@ export const AdminAnalytics: React.FC<AdminAnalyticsProps> = ({
               </p>
             </div>
           </div>
-          <div className="flex items-center gap-1 px-2.5 py-1 rounded-full bg-purple-50 text-purple-700 text-xs font-bold border border-purple-200">
-            <span className="w-1.5 h-1.5 rounded-full bg-purple-600 animate-pulse"></span>
-            <span>{totalPixClicks} cliques</span>
-          </div>
+          <span className="text-xs font-bold font-mono text-purple-700">
+            {totalPixClicks} cliques
+          </span>
         </div>
 
         {totalPixClicks === 0 ? (

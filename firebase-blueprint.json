@@ -2,7 +2,7 @@
   "entities": {
     "CompanyConfig": {
       "title": "CompanyConfig",
-      "description": "Configuration and branding settings for the Nova ISP bio link page",
+      "description": "Public branding, routing, and Google Sheets webhook settings for the company bio page",
       "type": "object",
       "properties": {
         "name": { "type": "string", "maxLength": 100 },
@@ -14,12 +14,40 @@
         "onlineLabel": { "type": "string", "maxLength": 50 },
         "primaryColor": { "type": "string", "maxLength": 30 },
         "bioSlug": { "type": "string", "maxLength": 100 },
+        "officialPhone": { "type": "string", "maxLength": 30 },
         "googleScriptUrl": { "type": "string", "maxLength": 500 },
         "sheetsConnected": { "type": "boolean" },
         "detectedOrigin": { "type": "string", "maxLength": 100 },
-        "securityNoticeText": { "type": "string", "maxLength": 300 }
+        "securityNoticeText": { "type": "string", "maxLength": 300 },
+        "totalVisits": { "type": "number" }
       },
       "required": ["name", "bioHeadline", "primaryColor"]
+    },
+    "PrivateIntegrations": {
+      "title": "PrivateIntegrations",
+      "description": "Private Evolution API credentials and automated message templates scoped to admin",
+      "type": "object",
+      "properties": {
+        "evolutionApiUrl": { "type": "string", "maxLength": 500 },
+        "evolutionApiKey": { "type": "string", "maxLength": 300 },
+        "evolutionInstanceName": { "type": "string", "maxLength": 100 },
+        "evolutionAutoSendEnabled": { "type": "boolean" },
+        "evolutionSendToClient": { "type": "boolean" },
+        "evolutionSendToCompany": { "type": "boolean" },
+        "evolutionClientMessageTemplate": { "type": "string", "maxLength": 1000 },
+        "evolutionCompanyMessageTemplate": { "type": "string", "maxLength": 1000 }
+      },
+      "required": ["evolutionAutoSendEnabled"]
+    },
+    "AppStats": {
+      "title": "AppStats",
+      "description": "Publicly incrementable visit counter for the bio page",
+      "type": "object",
+      "properties": {
+        "totalVisits": { "type": "number" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["totalVisits", "updatedAt"]
     },
     "WhatsAppSector": {
       "title": "WhatsAppSector",
@@ -33,7 +61,7 @@
         "initialMessage": { "type": "string", "maxLength": 500 },
         "isOnline": { "type": "boolean" },
         "responseTime": { "type": "string", "maxLength": 50 },
-        "colorType": { "type": "string", "enum": ["primary", "secondary", "neutral"] }
+        "colorType": { "type": "string", "enum": ["primary", "secondary", "tertiary", "neutral"] }
       },
       "required": ["id", "name", "phone", "initialMessage"]
     },
@@ -50,17 +78,32 @@
         "badgeIcon": { "type": "string", "maxLength": 50 },
         "icon": { "type": "string", "maxLength": 50 },
         "imageUrl": { "type": "string", "maxLength": 100000 },
-        "colorType": { "type": "string", "enum": ["primary", "secondary", "neutral"] },
+        "colorType": { "type": "string", "enum": ["primary", "secondary", "tertiary", "neutral"] },
         "customMessage": { "type": "string", "maxLength": 500 },
         "customUrl": { "type": "string", "maxLength": 500 },
         "active": { "type": "boolean" },
-        "order": { "type": "number" }
+        "order": { "type": "number" },
+        "redirectToWhatsApp": { "type": "boolean" },
+        "formTitle": { "type": "string", "maxLength": 120 },
+        "formSubtitle": { "type": "string", "maxLength": 300 },
+        "nameLabel": { "type": "string", "maxLength": 80 },
+        "phoneLabel": { "type": "string", "maxLength": 80 },
+        "askQuestion": { "type": "boolean" },
+        "questionLabel": { "type": "string", "maxLength": 150 },
+        "questionOptions": {
+          "type": "array",
+          "description": "Optional multiple-choice answers (up to 12 items)"
+        },
+        "askExtraField": { "type": "boolean" },
+        "extraFieldLabel": { "type": "string", "maxLength": 80 },
+        "extraFieldPlaceholder": { "type": "string", "maxLength": 120 },
+        "extraFieldType": { "type": "string", "enum": ["cep", "text"] }
       },
       "required": ["id", "title", "sectorId", "active", "order"]
     },
     "LeadRecord": {
       "title": "LeadRecord",
-      "description": "Captured lead registration from bio lead generation form",
+      "description": "Captured lead registration from the bio lead generation form",
       "type": "object",
       "properties": {
         "id": { "type": "string", "maxLength": 64 },
@@ -74,13 +117,15 @@
         "status": { "type": "string", "enum": ["redirected", "pending", "contacted"] },
         "initials": { "type": "string", "maxLength": 10 },
         "issue": { "type": "string", "maxLength": 300 },
-        "cep": { "type": "string", "maxLength": 30 }
+        "questionLabel": { "type": "string", "maxLength": 150 },
+        "cep": { "type": "string", "maxLength": 150 },
+        "extraLabel": { "type": "string", "maxLength": 80 }
       },
       "required": ["id", "name", "phone", "sector", "status"]
     },
     "PixClickRecord": {
       "title": "PixClickRecord",
-      "description": "Click event recorded when a user clicks the Pague com o pix option",
+      "description": "Click event recorded when a user clicks the Pague com o PIX option on the bio",
       "type": "object",
       "properties": {
         "id": { "type": "string", "maxLength": 64 },
@@ -113,9 +158,21 @@
     }
   },
   "firestore": {
-    "/config/{configId}": {
+    "/config/public": {
       "schema": "CompanyConfig",
-      "description": "Company branding, headline, avatar, and integration settings"
+      "description": "Public company branding, headline, avatar, and Google Sheets webhook URL"
+    },
+    "/config/integrations": {
+      "schema": "PrivateIntegrations",
+      "description": "Private Evolution API credentials and templates restricted to admin"
+    },
+    "/config/main": {
+      "schema": "CompanyConfig",
+      "description": "Legacy root config read-only fallback prior to migration"
+    },
+    "/stats/{statId}": {
+      "schema": "AppStats",
+      "description": "Bio visit counter statistics"
     },
     "/sectors/{sectorId}": {
       "schema": "WhatsAppSector",
@@ -127,7 +184,7 @@
     },
     "/leads/{leadId}": {
       "schema": "LeadRecord",
-      "description": "Captured leads submitted by visitors"
+      "description": "Captured leads submitted by visitors (PII protected)"
     },
     "/pixClicks/{clickId}": {
       "schema": "PixClickRecord",

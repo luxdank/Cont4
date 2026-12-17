@@ -112,7 +112,8 @@ export function buildWhatsAppLink(
   origin: string,
   customInitialMsg?: string,
   issue?: string,
-  cep?: string
+  cep?: string,
+  companyName?: string
 ): string {
   // Ensure digits and DDI
   let cleanNumber = cleanPhoneDigits(phoneNumber);
@@ -123,7 +124,7 @@ export function buildWhatsAppLink(
   // Determine user's custom phrase configured in the panel
   let mainPhrase = (customInitialMsg && customInitialMsg.trim())
     ? customInitialMsg.trim()
-    : `Olá! Vim pelas rede sociais da Nova ISP e gostaria de conhecer os planos disponíveis. 😁💜`;
+    : `Olá! Vim pelas redes sociais da ${companyName || 'nossa empresa'} e gostaria de atendimento.`;
 
   // Support smart variable tags if configured in the phrase: {nome}, {cep}, {problema}, {setor}, {origem}
   if (

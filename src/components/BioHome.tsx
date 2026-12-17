@@ -1,7 +1,7 @@
 import React, { useEffect } from 'react';
 import { CompanyConfig, BioLinkItem, WhatsAppSector } from '../types';
 import { incrementBioVisits } from '../utils/storage';
-import { incrementBioVisitsInFirestore } from '../utils/firestoreService';
+import { incrementVisitsInFirestore } from '../utils/firestoreService';
 
 interface BioHomeProps {
   config: CompanyConfig;
@@ -23,7 +23,7 @@ export const BioHome: React.FC<BioHomeProps> = ({
   useEffect(() => {
     if (!isPreview) {
       incrementBioVisits();
-      incrementBioVisitsInFirestore().catch(() => {});
+      incrementVisitsInFirestore().catch(() => {});
     }
   }, [isPreview]);
 
@@ -38,14 +38,13 @@ export const BioHome: React.FC<BioHomeProps> = ({
           {/* Avatar with verified badge */}
           <div className="relative mb-3 group transition-transform duration-200 hover:scale-105 active:scale-95">
             <div className="w-24 h-24 rounded-full p-1 bg-white shadow-md flex items-center justify-center relative overflow-hidden border border-slate-100">
-              {config.logoUrl ? (
+              {config.logoUrl?.trim() ? (
                 <img
-                  src={config.logoUrl}
+                  src={config.logoUrl.trim()}
                   alt={config.name}
                   referrerPolicy="no-referrer"
                   className="w-full h-full rounded-full object-cover"
                   onError={(e) => {
-                    // Fallback to stylized SVG icon if image fails
                     const target = e.target as HTMLElement;
                     target.style.display = 'none';
                     const parent = target.parentElement;
@@ -54,14 +53,17 @@ export const BioHome: React.FC<BioHomeProps> = ({
                       fallback.className =
                         'avatar-fallback w-full h-full rounded-full bg-[#10b981] flex items-center justify-center text-white';
                       fallback.innerHTML =
-                        '<span class="material-symbols-outlined text-[40px]">medical_services</span>';
+                        '<span class="material-symbols-outlined text-[40px]">storefront</span>';
                       parent.appendChild(fallback);
                     }
                   }}
                 />
               ) : (
-                <div className="w-full h-full rounded-full bg-[#10b981] flex items-center justify-center text-white">
-                  <span className="material-symbols-outlined text-[40px]">chat</span>
+                <div
+                  className="w-full h-full rounded-full flex items-center justify-center text-white font-display font-bold text-2xl"
+                  style={{ backgroundColor: config.primaryColor || '#10b981' }}
+                >
+                  {(config.name || 'E').slice(0, 2).toUpperCase()}
                 </div>
               )}
             </div>
@@ -101,12 +103,12 @@ export const BioHome: React.FC<BioHomeProps> = ({
 
           {/* Online Status */}
           {config.onlineStatus && (
-            <div className="inline-flex items-center gap-1.5 px-2.5 py-0.5 rounded-full bg-[#6ffbbe]/30 text-[#005236]">
+            <div className="inline-flex items-center gap-1.5 text-[#005236]">
               <span
-                className="w-2 h-2 rounded-full animate-pulse"
+                className="w-2 h-2 rounded-full"
                 style={{ backgroundColor: config.primaryColor || '#10b981' }}
               ></span>
-              <span className="text-[11px] font-bold tracking-wide">
+              <span className="text-xs font-semibold tracking-wide">
                 {config.onlineLabel || 'Online agora'}
               </span>
             </div>
@@ -132,52 +134,52 @@ export const BioHome: React.FC<BioHomeProps> = ({
             .map((item) => {
               const sector = getSector(item.sectorId);
 
-              // Distinct color accents matching design
               const colorClasses = {
                 primary: {
                   iconBox: 'bg-[#e5eeff] text-[#006c49] group-hover:bg-[#6ffbbe]/40',
-                  badge: 'bg-[#6ffbbe]/30 text-[#005236]',
                   arrowHover: 'group-hover:bg-[#10b981] group-hover:text-white',
                   titleHover: 'group-hover:text-[#006c49]',
                 },
                 secondary: {
                   iconBox: 'bg-[#e5eeff] text-[#0051d5] group-hover:bg-[#b4c5ff]/40',
-                  badge: 'bg-[#dbe1ff]/60 text-[#003ea8]',
                   arrowHover: 'group-hover:bg-[#0051d5] group-hover:text-white',
                   titleHover: 'group-hover:text-[#0051d5]',
                 },
                 tertiary: {
                   iconBox: 'bg-[#e5eeff] text-[#565e74] group-hover:bg-[#dae2fd]/50',
-                  badge: 'bg-[#d3e4fe]/60 text-[#3f465c]',
                   arrowHover: 'group-hover:bg-[#0b1c30] group-hover:text-white',
                   titleHover: 'group-hover:text-[#0b1c30]',
                 },
                 neutral: {
                   iconBox: 'bg-[#e5eeff] text-[#3c4a42] group-hover:bg-[#d3e4fe]',
-                  badge: 'bg-[#e5eeff] text-[#3c4a42]',
                   arrowHover: 'group-hover:bg-[#3c4a42] group-hover:text-white',
                   titleHover: 'group-hover:text-[#006c49]',
                 },
               }[item.colorType || 'primary'];
 
-              const isPix =
+              const isDefaultPix =
                 item.id === 'link-4' ||
                 item.sectorId === 'pix' ||
                 item.title.toLowerCase().includes('pix');
-              const rawUrl = item.customUrl || (isPix ? 'https://pix.novaisp.com.br/login' : null);
+              const rawUrl =
+                item.customUrl || (isDefaultPix ? 'https://pix.novaisp.com.br/login' : null);
               let destinationUrl = rawUrl ? rawUrl.trim() : null;
               if (destinationUrl && !/^https?:\/\//i.test(destinationUrl)) {
                 destinationUrl = `https://${destinationUrl}`;
               }
 
-              const content = (
-                <>
+              return (
+                <button
+                  key={item.id}
+                  onClick={() => onSelectOption(item, sector)}
+                  type="button"
+                  className="group relative flex items-center justify-between p-3.5 pl-4 pr-3 rounded-xl bg-white shadow-sm hover:shadow-md transition-all duration-200 active:scale-[0.985] text-left border border-slate-200/80 cursor-pointer w-full"
+                >
                   <div className="flex items-center gap-3.5 min-w-0">
-                    {/* Leading Icon or Image */}
-                    {item.imageUrl ? (
+                    {item.imageUrl?.trim() ? (
                       <div className="w-11 h-11 rounded-lg overflow-hidden shrink-0 border border-slate-100 shadow-xs">
                         <img
-                          src={item.imageUrl}
+                          src={item.imageUrl.trim()}
                           alt={item.title}
                           referrerPolicy="no-referrer"
                           className="w-full h-full object-cover"
@@ -193,7 +195,6 @@ export const BioHome: React.FC<BioHomeProps> = ({
                       </div>
                     )}
 
-                    {/* Text stack */}
                     <div className="min-w-0">
                       <span
                         className={`font-display font-semibold text-sm sm:text-base text-[#0b1c30] transition-colors block ${colorClasses.titleHover}`}
@@ -207,7 +208,6 @@ export const BioHome: React.FC<BioHomeProps> = ({
                     </div>
                   </div>
 
-                  {/* Trailing arrow button */}
                   <div
                     className={`w-8 h-8 rounded-full bg-[#eff4ff] flex items-center justify-center text-[#3c4a42] shrink-0 transition-all ${colorClasses.arrowHover}`}
                   >
@@ -215,24 +215,13 @@ export const BioHome: React.FC<BioHomeProps> = ({
                       {destinationUrl ? 'open_in_new' : 'arrow_forward'}
                     </span>
                   </div>
-                </>
-              );
-
-              return (
-                <button
-                  key={item.id}
-                  onClick={() => onSelectOption(item, sector)}
-                  type="button"
-                  className="group relative flex items-center justify-between p-3.5 pl-4 pr-3 rounded-xl bg-white shadow-sm hover:shadow-md transition-all duration-200 active:scale-[0.985] text-left border border-slate-100/80 cursor-pointer w-full"
-                >
-                  {content}
                 </button>
               );
             })}
         </div>
 
         {/* Security and Trust Card */}
-        <div className="w-full mt-6 bg-[#eff4ff] p-4 rounded-xl flex flex-col items-center text-center border border-slate-200/50">
+        <div className="w-full mt-6 bg-[#eff4ff] p-4 rounded-xl flex flex-col items-center text-center border border-slate-200/70">
           <div className="flex items-center gap-2 mb-1.5 text-[#006c49]">
             <span
               className="material-symbols-outlined text-[18px]"
@@ -247,25 +236,25 @@ export const BioHome: React.FC<BioHomeProps> = ({
 
           <p className="text-xs text-[#3c4a42] max-w-xs leading-relaxed">
             {config.securityNoticeText ||
-              'Seu contato é registrado de forma criptografada para oferecer um suporte ágil e personalizado.'}
+              'Seu contato é registrado de forma segura para oferecer um suporte ágil e personalizado.'}
           </p>
 
-          <div className="flex items-center justify-center gap-4 mt-3 pt-3 border-t border-slate-200/50 w-full text-[#3f465c]">
-            <div className="flex items-center gap-1 text-[11px] font-semibold">
+          <div className="flex items-center justify-center gap-4 mt-3 pt-3 border-t border-slate-200/60 w-full text-[#3f465c] text-[11px] font-semibold">
+            <span className="flex items-center gap-1">
               <span className="material-symbols-outlined text-[14px]">lock</span>
-              <span>Criptografado</span>
-            </div>
-            <span className="w-1 h-1 rounded-full bg-[#bbcabf]"></span>
-            <div className="flex items-center gap-1 text-[11px] font-semibold">
+              <span>Protegido</span>
+            </span>
+            <span>·</span>
+            <span className="flex items-center gap-1">
               <span className="material-symbols-outlined text-[14px]">timer</span>
               <span>Fila Inteligente</span>
-            </div>
+            </span>
           </div>
         </div>
 
         {/* Brand Footer */}
         <div className="mt-8 mb-4 flex flex-col items-center justify-center gap-2 text-center">
-          <div className="flex items-center gap-1 text-[#3c4a42]">
+          <div className="flex items-center gap-1.5 text-[#3c4a42]">
             <span className="text-[11px] font-medium tracking-wide">
               Tecnologia SmartLink
             </span>

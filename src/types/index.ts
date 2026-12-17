@@ -1,3 +1,14 @@
+export interface PrivateIntegrations {
+  evolutionApiUrl?: string;
+  evolutionApiKey?: string;
+  evolutionInstanceName?: string;
+  evolutionAutoSendEnabled: boolean;
+  evolutionSendToClient?: boolean;
+  evolutionSendToCompany?: boolean;
+  evolutionClientMessageTemplate?: string;
+  evolutionCompanyMessageTemplate?: string;
+}
+
 export interface CompanyConfig {
   name: string;
   bioHeadline: string;
@@ -8,6 +19,7 @@ export interface CompanyConfig {
   onlineLabel: string;
   primaryColor: string;
   bioSlug: string;
+  officialPhone?: string;
   googleScriptUrl: string;
   sheetsConnected: boolean;
   detectedOrigin: string;
@@ -45,9 +57,21 @@ export interface BioLinkItem {
   colorType: 'primary' | 'secondary' | 'tertiary' | 'neutral';
   active: boolean;
   order: number;
-  imageUrl?: string; // Direct image URL support
-  customUrl?: string; // If direct link without lead form
-  customMessage?: string; // Custom WhatsApp greeting phrase
+  imageUrl?: string;
+  customUrl?: string;
+  customMessage?: string;
+  redirectToWhatsApp?: boolean;
+  formTitle?: string;
+  formSubtitle?: string;
+  nameLabel?: string;
+  phoneLabel?: string;
+  askQuestion?: boolean;
+  questionLabel?: string;
+  questionOptions?: string[];
+  askExtraField?: boolean;
+  extraFieldLabel?: string;
+  extraFieldPlaceholder?: string;
+  extraFieldType?: 'cep' | 'text';
 }
 
 export interface LeadRecord {
@@ -59,10 +83,12 @@ export interface LeadRecord {
   sector: string;
   sectorId: string;
   origin: string;
-  status: 'redirected' | 'pending';
+  status: 'redirected' | 'pending' | 'contacted';
   initials: string;
   issue?: string;
+  questionLabel?: string;
   cep?: string;
+  extraLabel?: string;
 }
 
 export interface PixClickRecord {

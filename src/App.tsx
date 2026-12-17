@@ -3,7 +3,9 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
-import React, { useState } from 'react';
+import React, { useState, useEffect, useMemo, useRef } from 'react';
+import { onAuthStateChanged, User } from 'firebase/auth';
+import { auth, signInWithGoogle, signOutFirebase } from './firebase';
 import {
   CompanyConfig,
   WhatsAppSector,
@@ -14,7 +16,9 @@ import {
   ActiveTab,
   AppMode,
   BioStep,
+  PrivateIntegrations,
 } from './types';
+import { isAuthorizedAdminEmail } from './data/initialData';
 import {
   loadCompanyConfig,
   saveCompanyConfig,
@@ -24,6 +28,7 @@ import {
   saveBioLinks,
   loadLeads,
   saveLeads,
+  loadPendingLeads,
   loadPixClicks,
   savePixClicks,
   recordLocalPixClick,
@@ -34,14 +39,23 @@ import {
   clearLinkClicks,
 } from './utils/storage';
 import {
-  subscribeToCompanyConfig,
-  saveCompanyConfigToFirestore,
+  ensureSingleTenantSeeded,
+  recoverLegacyLeadsAndTelemetry,
+  importLeadsBatchToFirestore,
+  syncLeadsFromGoogleSheet,
+  flushPendingLeadsToFirestore,
+  LeadRecoveryResult,
+  subscribeToPublicConfig,
+  subscribeToIntegrations,
+  subscribeToVisits,
+  saveConfigToFirestore,
   subscribeToSectors,
   saveSectorsToFirestore,
   subscribeToBioLinks,
   saveBioLinksToFirestore,
   subscribeToLeads,
   addLeadToFirestore,
+  updateLeadStatusInFirestore,
   deleteLeadFromFirestore,
   subscribeToPixClicks,
   recordPixClickInFirestore,
@@ -49,7 +63,6 @@ import {
   subscribeToLinkClicks,
   recordLinkClickInFirestore,
   deleteLinkClickFromFirestore,
-  initializeFirestoreDatabase,
 } from './utils/firestoreService';
 
 import { AdminHeader } from './components/AdminHeader';
@@ -62,52 +75,99 @@ import { AdminAnalytics } from './components/AdminAnalytics';
 import { BioHome } from './components/BioHome';
 import { BioLeadForm } from './components/BioLeadForm';
 
-const ADMIN_PASSWORD = '2k27novaISP';
-
 export default function App() {
-  // Persistent state
-  const [config, setConfig] = useState<CompanyConfig>(loadCompanyConfig);
-  const [sectors, setSectors] = useState<WhatsAppSector[]>(loadSectors);
-  const [links, setLinks] = useState<BioLinkItem[]>(loadBioLinks);
-  const [leads, setLeads] = useState<LeadRecord[]>(loadLeads);
-  const [pixClicks, setPixClicks] = useState<PixClickRecord[]>(loadPixClicks);
-  const [linkClicks, setLinkClicks] = useState<LinkClickRecord[]>(loadLinkClicks);
-
-  // Authentication state
-  const [isAdminAuthenticated, setIsAdminAuthenticated] = useState<boolean>(() => {
-    try {
-      return sessionStorage.getItem('smartlink_admin_auth') === 'true';
-    } catch {
-      return false;
-    }
-  });
-
-  // Navigation state - defaults to public bio
   const [mode, setMode] = useState<AppMode>('bio');
   const [adminTab, setAdminTab] = useState<ActiveTab>('contacts');
 
-  // Login Modal / Screen state
-  const [passwordInput, setPasswordInput] = useState('');
-  const [showPassword, setShowPassword] = useState(false);
+  // Firebase Auth State
+  const [authUser, setAuthUser] = useState<User | null>(null);
+  const [authReady, setAuthReady] = useState(false);
+  const [authBusy, setAuthBusy] = useState(false);
   const [loginError, setLoginError] = useState('');
   const [showLoginModal, setShowLoginModal] = useState(false);
+
+  const bootstrappedUidRef = useRef<string | null>(null);
+  const recoveryDoneRef = useRef(false);
+
+  // Domain Data
+  const [publicConfig, setPublicConfig] = useState<CompanyConfig>(() => loadCompanyConfig());
+  const [integrations, setIntegrations] = useState<Partial<PrivateIntegrations>>({});
+  const [visitsCount, setVisitsCount] = useState<number>(0);
+  const [sectors, setSectors] = useState<WhatsAppSector[]>(() => loadSectors());
+  const [links, setLinks] = useState<BioLinkItem[]>(() => loadBioLinks());
+  const [leads, setLeads] = useState<LeadRecord[]>(() => loadLeads());
+  const [pixClicks, setPixClicks] = useState<PixClickRecord[]>(() => loadPixClicks());
+  const [linkClicks, setLinkClicks] = useState<LinkClickRecord[]>(() => loadLinkClicks());
 
   // Bio customer journey step
   const [bioStep, setBioStep] = useState<BioStep>('step1_select');
   const [selectedLink, setSelectedLink] = useState<BioLinkItem | null>(null);
   const [selectedSector, setSelectedSector] = useState<WhatsAppSector | null>(null);
 
-  // Real-time synchronization with Firebase Firestore & localStorage
-  React.useEffect(() => {
-    // 1. Initialize and seed Firestore database
-    initializeFirestoreDatabase().catch((err) => {
-      console.warn('Firestore initialization notice:', err);
+  const config: CompanyConfig = useMemo(
+    () => ({
+      ...publicConfig,
+      ...integrations,
+      totalVisits: visitsCount || publicConfig.totalVisits || 0,
+    }),
+    [publicConfig, integrations, visitsCount]
+  );
+
+  const isAdmin = Boolean(
+    authUser?.emailVerified && isAuthorizedAdminEmail(authUser.email)
+  );
+
+  // 1. Firebase Auth Listener & Pending Leads Retry
+  useEffect(() => {
+    const retryPending = () => {
+      flushPendingLeadsToFirestore().catch(() => {});
+    };
+    retryPending();
+    window.addEventListener('online', retryPending);
+    const onVisibility = () => {
+      if (document.visibilityState === 'visible') retryPending();
+    };
+    document.addEventListener('visibilitychange', onVisibility);
+
+    const unsub = onAuthStateChanged(auth, (user) => {
+      setAuthUser(user);
+      setAuthReady(true);
+      if (!user) {
+        bootstrappedUidRef.current = null;
+      }
+    });
+    return () => {
+      unsub();
+      window.removeEventListener('online', retryPending);
+      document.removeEventListener('visibilitychange', onVisibility);
+    };
+  }, []);
+
+  // 2. Seed / Migrate Single-Tenant Data & Recover Legacy Leads when Admin Authenticates
+  useEffect(() => {
+    if (!authUser || !isAdmin) return;
+    if (bootstrappedUidRef.current !== authUser.uid) {
+      bootstrappedUidRef.current = authUser.uid;
+      recoveryDoneRef.current = false;
+      ensureSingleTenantSeeded(authUser)
+        .catch((err) => {
+          console.warn('Seed/migration notice:', err);
+        })
+        .finally(() => {
+          recoveryDoneRef.current = true;
+        });
+    }
+  }, [authUser, isAdmin]);
+
+  // 3. Public Subscriptions (safe for anonymous bio visitors)
+  useEffect(() => {
+    const unsubConfig = subscribeToPublicConfig((remoteConfig) => {
+      setPublicConfig(remoteConfig);
+      saveCompanyConfig(remoteConfig);
     });
 
-    // 2. Real-time Firestore subscriptions
-    const unsubConfig = subscribeToCompanyConfig((remoteConfig) => {
-      setConfig(remoteConfig);
-      saveCompanyConfig(remoteConfig);
+    const unsubVisits = subscribeToVisits((count) => {
+      setVisitsCount(count);
     });
 
     const unsubSectors = subscribeToSectors((remoteSectors) => {
@@ -124,9 +184,59 @@ export default function App() {
       }
     });
 
+    const handleStorageChange = (e: StorageEvent) => {
+      if (e.key === 'smartlink_company_config' && e.newValue) {
+        try {
+          setPublicConfig(JSON.parse(e.newValue));
+        } catch {}
+      }
+    };
+
+    const handleCustomConfigSync = (e: Event) => {
+      const customEvent = e as CustomEvent<{ config: CompanyConfig }>;
+      if (customEvent.detail?.config) {
+        setPublicConfig(customEvent.detail.config);
+      }
+    };
+
+    window.addEventListener('storage', handleStorageChange);
+    window.addEventListener('smartlink_config_updated', handleCustomConfigSync);
+
+    return () => {
+      unsubConfig();
+      unsubVisits();
+      unsubSectors();
+      unsubLinks();
+      window.removeEventListener('storage', handleStorageChange);
+      window.removeEventListener('smartlink_config_updated', handleCustomConfigSync);
+    };
+  }, []);
+
+  // 4. Protected Admin-Only Subscriptions (PII & Integrations)
+  useEffect(() => {
+    if (mode !== 'admin' || !isAdmin) {
+      return;
+    }
+
+    const unsubIntegrations = subscribeToIntegrations((remoteIntegrations) => {
+      setIntegrations(remoteIntegrations);
+    });
+
     const unsubLeads = subscribeToLeads((remoteLeads) => {
-      setLeads(remoteLeads);
-      saveLeads(remoteLeads);
+      const pending = loadPendingLeads();
+      const remoteIds = new Set(remoteLeads.map((l) => l.id));
+      const unsyncedLocal = pending.filter((l) => !remoteIds.has(l.id));
+      if (unsyncedLocal.length > 0) {
+        flushPendingLeadsToFirestore().catch(() => {});
+      }
+      const merged = unsyncedLocal.length > 0 ? [...unsyncedLocal, ...remoteLeads] : remoteLeads;
+      if (merged.length > 0) {
+        setLeads(merged);
+        saveLeads(merged);
+      } else if (recoveryDoneRef.current) {
+        setLeads([]);
+        saveLeads([]);
+      }
     });
 
     const unsubPix = subscribeToPixClicks((remoteClicks) => {
@@ -139,41 +249,29 @@ export default function App() {
       saveLinkClicks(remoteClicks);
     });
 
-    // 3. Cross-tab local storage events
-    const handleStorageChange = (e: StorageEvent) => {
-      if (e.key === 'smartlink_company_config' && e.newValue) {
-        try {
-          setConfig(JSON.parse(e.newValue));
-        } catch {}
-      }
-    };
-    const handleCustomConfigSync = (e: Event) => {
-      const customEvent = e as CustomEvent<CompanyConfig>;
-      if (customEvent.detail) {
-        setConfig(customEvent.detail);
-      }
-    };
-
-    window.addEventListener('storage', handleStorageChange);
-    window.addEventListener('smartlink_config_updated', handleCustomConfigSync);
-
     return () => {
-      unsubConfig();
-      unsubSectors();
-      unsubLinks();
+      unsubIntegrations();
       unsubLeads();
       unsubPix();
       unsubLinkClicks();
-      window.removeEventListener('storage', handleStorageChange);
-      window.removeEventListener('smartlink_config_updated', handleCustomConfigSync);
     };
-  }, []);
+  }, [mode, isAdmin]);
 
-  // Sync to Firestore and localStorage
+  // CRUD Handlers
   const handleUpdateConfig = (newConfig: CompanyConfig) => {
-    setConfig(newConfig);
+    setPublicConfig(newConfig);
+    setIntegrations({
+      evolutionApiUrl: newConfig.evolutionApiUrl,
+      evolutionApiKey: newConfig.evolutionApiKey,
+      evolutionInstanceName: newConfig.evolutionInstanceName,
+      evolutionAutoSendEnabled: newConfig.evolutionAutoSendEnabled,
+      evolutionSendToClient: newConfig.evolutionSendToClient,
+      evolutionSendToCompany: newConfig.evolutionSendToCompany,
+      evolutionClientMessageTemplate: newConfig.evolutionClientMessageTemplate,
+      evolutionCompanyMessageTemplate: newConfig.evolutionCompanyMessageTemplate,
+    });
     saveCompanyConfig(newConfig);
-    saveCompanyConfigToFirestore(newConfig).catch(console.error);
+    saveConfigToFirestore(newConfig).catch(console.error);
   };
 
   const handleUpdateSectors = (newSectors: WhatsAppSector[]) => {
@@ -188,11 +286,20 @@ export default function App() {
     saveBioLinksToFirestore(newLinks).catch(console.error);
   };
 
-  const handleAddLead = (newLead: LeadRecord) => {
-    const updated = [newLead, ...leads];
+  const handleAddLead = async (newLead: LeadRecord): Promise<void> => {
+    setLeads((prev) => {
+      const updated = [newLead, ...prev.filter((l) => l.id !== newLead.id)];
+      saveLeads(updated);
+      return updated;
+    });
+    await addLeadToFirestore(newLead);
+  };
+
+  const handleUpdateLeadStatus = (leadId: string, status: LeadRecord['status']) => {
+    const updated = leads.map((l) => (l.id === leadId ? { ...l, status } : l));
     setLeads(updated);
     saveLeads(updated);
-    addLeadToFirestore(newLead).catch(console.error);
+    updateLeadStatusInFirestore(leadId, status).catch(console.error);
   };
 
   const handleDeleteLead = (leadId: string) => {
@@ -202,16 +309,53 @@ export default function App() {
     deleteLeadFromFirestore(leadId).catch(console.error);
   };
 
+  const handleRecoverLeads = async (extraSlugs?: string[]): Promise<LeadRecoveryResult> => {
+    if (!authUser) {
+      return {
+        recoveredLeads: 0,
+        recoveredClicks: 0,
+        totalLeads: leads.length,
+        foundInRoot: leads.length,
+        foundInTenants: 0,
+        foundInLocal: 0,
+        scannedSlugs: [],
+      };
+    }
+    const result = await recoverLegacyLeadsAndTelemetry(authUser, extraSlugs);
+    recoveryDoneRef.current = true;
+    return result;
+  };
+
+  const handleImportLeads = async (records: LeadRecord[]): Promise<number> => {
+    const count = await importLeadsBatchToFirestore(records);
+    if (count > 0) {
+      const existingIds = new Set(leads.map((l) => l.id));
+      const newOnes = records.filter((r) => !existingIds.has(r.id));
+      if (newOnes.length > 0) {
+        const merged = [...newOnes, ...leads];
+        setLeads(merged);
+        saveLeads(merged);
+      }
+    }
+    return count;
+  };
+
+  const handleSyncFromGoogleSheet = async () => {
+    return syncLeadsFromGoogleSheet(config.googleScriptUrl || '');
+  };
+
   const handleClearPixClicks = () => {
+    const snapshot = [...pixClicks];
     setPixClicks([]);
     clearPixClicks();
-    pixClicks.forEach((c) => deletePixClickFromFirestore(c.id).catch(console.error));
+    snapshot.forEach((c) => deletePixClickFromFirestore(c.id).catch(console.error));
   };
 
   const handleClearLinkClicks = () => {
+    const snapshot = [...linkClicks];
     setLinkClicks([]);
     clearLinkClicks();
-    linkClicks.forEach((c) => deleteLinkClickFromFirestore(c.id).catch(console.error));
+    snapshot.forEach((c) => deleteLinkClickFromFirestore(c.id).catch(console.error));
   };
 
   // Flow from Bio Screen 1 -> Screen 2
@@ -222,7 +366,8 @@ export default function App() {
       link.title.toLowerCase().includes('pix') ||
       link.subtitle?.toLowerCase().includes('pix');
 
-    const rawUrl = link.customUrl || (isPix ? 'https://pix.novaisp.com.br/login' : null);
+    const defaultPixUrl = isPix ? 'https://pix.novaisp.com.br/login' : null;
+    const rawUrl = link.customUrl || defaultPixUrl;
     let destinationUrl = rawUrl?.trim() || null;
     if (destinationUrl && !/^https?:\/\//i.test(destinationUrl)) {
       destinationUrl = `https://${destinationUrl}`;
@@ -232,7 +377,6 @@ export default function App() {
     const formattedTimestamp = now.toLocaleString('pt-BR', { dateStyle: 'short', timeStyle: 'short' });
     const fullDateIso = now.toISOString();
 
-    // 1. Contabiliza o clique em QUALQUER link da Bio (Sincronizado no Firestore)
     const linkRecord: LinkClickRecord = {
       id: `click-${Date.now()}-${Math.random().toString(36).substring(2, 7)}`,
       timestamp: formattedTimestamp,
@@ -248,9 +392,10 @@ export default function App() {
 
     const updatedLinkClicks = recordLocalLinkClick(linkRecord);
     setLinkClicks(updatedLinkClicks);
-    recordLinkClickInFirestore(linkRecord).catch(console.error);
+    const pendingSaves: Promise<unknown>[] = [
+      recordLinkClickInFirestore(linkRecord).catch(console.error),
+    ];
 
-    // 2. Contabiliza clique no PIX (se for o link do PIX)
     if (isPix) {
       const pixRecord: PixClickRecord = {
         id: `pix-${Date.now()}-${Math.random().toString(36).substring(2, 7)}`,
@@ -258,37 +403,38 @@ export default function App() {
         fullDate: fullDateIso,
         linkId: link.id,
         linkTitle: link.title,
-        destinationUrl: destinationUrl || 'https://pix.novaisp.com.br/login',
+        destinationUrl: destinationUrl || '',
         origin: config.detectedOrigin || 'Instagram Bio',
       };
 
-      // Salva localmente e no Firestore
       const updated = recordLocalPixClick(pixRecord);
       setPixClicks(updated);
-      recordPixClickInFirestore(pixRecord).catch(console.error);
+      pendingSaves.push(recordPixClickInFirestore(pixRecord).catch(console.error));
 
-      // Dispara evento para o Google Sheets (se configurado)
       if (config.googleScriptUrl) {
         try {
-          fetch(config.googleScriptUrl, {
-            method: 'POST',
-            mode: 'no-cors',
-            headers: { 'Content-Type': 'application/json' },
-            body: JSON.stringify({
-              action: 'pix_click',
-              timestamp: pixRecord.timestamp,
-              fullDate: pixRecord.fullDate,
-              lead: {
-                id: pixRecord.id,
-                name: 'Clique Direto (PIX)',
-                phone: '-',
-                sector: 'Pague com PIX',
-                origin: pixRecord.origin,
+          pendingSaves.push(
+            fetch(config.googleScriptUrl, {
+              method: 'POST',
+              mode: 'no-cors',
+              keepalive: true,
+              headers: { 'Content-Type': 'application/json' },
+              body: JSON.stringify({
+                action: 'pix_click',
                 timestamp: pixRecord.timestamp,
-                status: 'redirected',
-              },
-            }),
-          }).catch(() => {});
+                fullDate: pixRecord.fullDate,
+                lead: {
+                  id: pixRecord.id,
+                  name: 'Clique Direto (PIX)',
+                  phone: '-',
+                  sector: 'Pague com PIX',
+                  origin: pixRecord.origin,
+                  timestamp: pixRecord.timestamp,
+                  status: 'redirected',
+                },
+              }),
+            }).catch(() => {})
+          );
         } catch {}
       }
     }
@@ -296,7 +442,12 @@ export default function App() {
     if (destinationUrl) {
       const win = window.open(destinationUrl, '_blank', 'noopener,noreferrer');
       if (!win || win.closed || typeof win.closed === 'undefined') {
-        window.location.href = destinationUrl;
+        void Promise.race([
+          Promise.allSettled(pendingSaves),
+          new Promise((resolve) => setTimeout(resolve, 1200)),
+        ]).finally(() => {
+          window.location.href = destinationUrl!;
+        });
       }
       return;
     }
@@ -313,44 +464,50 @@ export default function App() {
     setBioStep('step1_select');
   };
 
-  // Trigger Admin Access
+  // Trigger Admin Access (Google Sign-In)
   const handleRequestAdmin = () => {
-    if (isAdminAuthenticated) {
+    if (authUser && authUser.emailVerified) {
       setMode('admin');
     } else {
-      setPasswordInput('');
       setLoginError('');
       setShowLoginModal(true);
     }
   };
 
-  // Submit Password Form
-  const handleLoginSubmit = (e: React.FormEvent) => {
-    e.preventDefault();
-    if (passwordInput === ADMIN_PASSWORD) {
-      try {
-        sessionStorage.setItem('smartlink_admin_auth', 'true');
-      } catch (err) {
-        console.warn('Storage unavailable', err);
+  const handleGoogleSignIn = async () => {
+    setAuthBusy(true);
+    setLoginError('');
+    try {
+      const user = await signInWithGoogle();
+      if (!user.emailVerified) {
+        setLoginError('Sua conta Google precisa ter o e-mail verificado para acessar o painel.');
+        return;
       }
-      setIsAdminAuthenticated(true);
       setShowLoginModal(false);
-      setPasswordInput('');
-      setLoginError('');
       setMode('admin');
-    } else {
-      setLoginError('Senha incorreta. Tente novamente.');
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : String(err);
+      if (msg.includes('popup-closed-by-user') || msg.includes('cancelled-popup-request')) {
+        setLoginError('Login cancelado. Clique novamente para entrar com sua conta Google.');
+      } else {
+        setLoginError('Não foi possível autenticar com o Google. Tente novamente.');
+      }
+    } finally {
+      setAuthBusy(false);
     }
   };
 
-  // Logout from Admin
-  const handleAdminLogout = () => {
+  const handleAdminLogout = async () => {
     try {
-      sessionStorage.removeItem('smartlink_admin_auth');
+      await signOutFirebase();
     } catch (err) {
-      console.warn('Storage unavailable', err);
+      console.warn('Sign out error:', err);
     }
-    setIsAdminAuthenticated(false);
+    setMode('bio');
+    setBioStep('step1_select');
+  };
+
+  const handleViewBio = () => {
     setMode('bio');
     setBioStep('step1_select');
   };
@@ -358,7 +515,6 @@ export default function App() {
   const currentSector = selectedSector || sectors[0];
   const currentLink = selectedLink || links[0];
 
-  // Header Title based on active tab
   const getHeaderTitle = () => {
     switch (adminTab) {
       case 'contacts':
@@ -376,7 +532,6 @@ export default function App() {
     <div className="min-h-screen bg-[#f8f9ff] text-[#0b1c30] flex flex-col font-sans selection:bg-[#6ffbbe] selection:text-[#002113]">
       {/* Main View Router */}
       {mode === 'bio' ? (
-        /* Fullscreen Public Bio Mode (User experience) */
         <div className="flex-1 w-full flex flex-col">
           {bioStep === 'step1_select' ? (
             <BioHome
@@ -400,102 +555,140 @@ export default function App() {
           )}
         </div>
       ) : (
-        /* Admin Mode (Protected by Password) */
+        /* Admin Mode (Protected by Firebase Google Auth) */
         <div className="flex-1 flex flex-col pt-16">
           <AdminHeader
             title={getHeaderTitle()}
-            onViewBio={() => {
-              setMode('bio');
-              setBioStep('step1_select');
-            }}
+            companyName={config.name}
+            userEmail={authUser?.email}
+            onViewBio={handleViewBio}
             onLogout={handleAdminLogout}
           />
 
           <main className="flex-1 w-full pb-20">
-            {adminTab === 'contacts' && (
-              <AdminContacts
-                config={config}
-                leads={leads}
-                sectors={sectors}
-                onAddLead={handleAddLead}
-                onOpenSettings={() => setAdminTab('settings')}
-              />
-            )}
+            {!authReady ? (
+              <div className="max-w-md mx-auto mt-16 p-6 text-center flex flex-col items-center gap-3">
+                <div className="w-10 h-10 rounded-full border-2 border-[#10b981] border-t-transparent animate-spin" />
+                <p className="text-sm font-medium text-slate-600">
+                  Carregando painel...
+                </p>
+              </div>
+            ) : !isAdmin ? (
+              <div className="max-w-md mx-auto mt-12 p-6 rounded-2xl bg-white border border-slate-200 shadow-xs text-center flex flex-col items-center gap-3">
+                <div className="w-12 h-12 rounded-xl bg-amber-50 text-amber-600 flex items-center justify-center">
+                  <span className="material-symbols-outlined text-[28px]">gpp_maybe</span>
+                </div>
+                <h2 className="font-display font-bold text-lg text-[#0b1c30]">
+                  Acesso Restrito
+                </h2>
+                <p className="text-xs text-slate-600 leading-relaxed">
+                  {authUser?.email
+                    ? `A conta (${authUser.email}) não tem permissão de administrador para editar este painel.`
+                    : 'Faça login com uma conta autorizada para gerenciar este painel.'}
+                </p>
+                <div className="flex items-center gap-2 pt-2">
+                  {authUser && (
+                    <button
+                      type="button"
+                      onClick={handleAdminLogout}
+                      className="h-10 px-4 rounded-xl bg-slate-100 hover:bg-slate-200 text-xs font-semibold text-[#0b1c30] cursor-pointer"
+                    >
+                      Sair
+                    </button>
+                  )}
+                  <button
+                    type="button"
+                    onClick={() => setMode('bio')}
+                    className="h-10 px-4 rounded-xl bg-[#10b981] hover:bg-[#059669] text-white text-xs font-semibold cursor-pointer"
+                  >
+                    Voltar à Bio
+                  </button>
+                </div>
+              </div>
+            ) : (
+              <>
+                {adminTab === 'contacts' && (
+                  <AdminContacts
+                    config={config}
+                    leads={leads}
+                    sectors={sectors}
+                    onAddLead={handleAddLead}
+                    onUpdateLeadStatus={handleUpdateLeadStatus}
+                    onDeleteLead={handleDeleteLead}
+                    onRecoverLeads={handleRecoverLeads}
+                    onImportLeads={handleImportLeads}
+                    onSyncGoogleSheet={handleSyncFromGoogleSheet}
+                    onOpenSettings={() => setAdminTab('settings')}
+                  />
+                )}
 
-            {adminTab === 'settings' && (
-              <AdminSettings
-                config={config}
-                sectors={sectors}
-                onSaveConfig={handleUpdateConfig}
-                onSaveSectors={handleUpdateSectors}
-                onViewBio={() => {
-                  setMode('bio');
-                  setBioStep('step1_select');
-                }}
-              />
-            )}
+                {adminTab === 'settings' && (
+                  <AdminSettings
+                    config={config}
+                    sectors={sectors}
+                    onSaveConfig={handleUpdateConfig}
+                    onSaveSectors={handleUpdateSectors}
+                    onViewBio={handleViewBio}
+                  />
+                )}
 
-            {adminTab === 'links' && (
-              <AdminLinks
-                links={links}
-                sectors={sectors}
-                onSaveLinks={handleUpdateLinks}
-                onViewBio={() => {
-                  setMode('bio');
-                  setBioStep('step1_select');
-                }}
-              />
-            )}
+                {adminTab === 'links' && (
+                  <AdminLinks
+                    links={links}
+                    sectors={sectors}
+                    onSaveLinks={handleUpdateLinks}
+                    onViewBio={handleViewBio}
+                  />
+                )}
 
-            {adminTab === 'analytics' && (
-              <AdminAnalytics
-                config={config}
-                leads={leads}
-                sectors={sectors}
-                links={links}
-                pixClicks={pixClicks}
-                linkClicks={linkClicks}
-                onClearPixClicks={handleClearPixClicks}
-                onClearLinkClicks={handleClearLinkClicks}
-                onViewBio={() => {
-                  setMode('bio');
-                  setBioStep('step1_select');
-                }}
-              />
+                {adminTab === 'analytics' && (
+                  <AdminAnalytics
+                    config={config}
+                    leads={leads}
+                    sectors={sectors}
+                    links={links}
+                    pixClicks={pixClicks}
+                    linkClicks={linkClicks}
+                    onClearPixClicks={handleClearPixClicks}
+                    onClearLinkClicks={handleClearLinkClicks}
+                    onViewBio={handleViewBio}
+                  />
+                )}
+              </>
             )}
           </main>
 
-          <AdminNavBar
-            activeTab={adminTab}
-            onSelectTab={(tab) => setAdminTab(tab)}
-            leadsCount={leads.length}
-          />
+          {isAdmin && (
+            <AdminNavBar
+              activeTab={adminTab}
+              onSelectTab={(tab) => setAdminTab(tab)}
+              leadsCount={leads.length}
+            />
+          )}
         </div>
       )}
 
-      {/* Password Authentication Modal */}
+      {/* Firebase Google Authentication Modal */}
       {showLoginModal && (
         <div className="fixed inset-0 z-50 bg-black/60 backdrop-blur-xs flex items-center justify-center p-4">
-          <div className="bg-white rounded-2xl p-6 max-w-sm w-full shadow-2xl flex flex-col gap-4 border border-slate-100 animate-in fade-in zoom-in-95 duration-200">
-            {/* Header */}
+          <div className="bg-white rounded-2xl p-6 max-w-sm w-full shadow-2xl flex flex-col gap-4 border border-slate-100">
             <div className="flex flex-col items-center text-center gap-2">
               <div className="w-12 h-12 rounded-full bg-[#10b981]/15 text-[#006c49] flex items-center justify-center">
                 <span
                   className="material-symbols-outlined text-[26px]"
                   style={{ fontVariationSettings: "'FILL' 1" }}
                 >
-                  lock
+                  admin_panel_settings
                 </span>
               </div>
               <h2 className="font-display font-semibold text-lg text-[#0b1c30]">
-                Acesso Administrativo
+                Painel Administrativo
               </h2>
-              <p className="text-xs text-[#3c4a42]">
-                Digite a senha de administrador para acessar o painel de controle.
+              <p className="text-xs text-[#3c4a42] leading-relaxed">
+                Entre com sua conta Google autorizada para gerenciar leads, links da Bio e configurações.
               </p>
             </div>
 
-            {/* Error Message */}
             {loginError && (
               <div className="p-2.5 rounded-lg bg-red-50 text-red-700 text-xs flex items-center gap-1.5 border border-red-200">
                 <span className="material-symbols-outlined text-[16px]">error</span>
@@ -503,66 +696,29 @@ export default function App() {
               </div>
             )}
 
-            {/* Form */}
-            <form onSubmit={handleLoginSubmit} className="flex flex-col gap-3.5">
-              <div className="flex flex-col gap-1 text-left">
-                <label
-                  htmlFor="adminPassword"
-                  className="text-xs font-semibold text-[#0b1c30]"
-                >
-                  Senha de Acesso
-                </label>
-                <div className="relative flex items-center">
-                  <span className="material-symbols-outlined absolute left-3 text-[#3c4a42]/70 text-[18px] pointer-events-none">
-                    key
-                  </span>
-                  <input
-                    id="adminPassword"
-                    type={showPassword ? 'text' : 'password'}
-                    autoFocus
-                    required
-                    value={passwordInput}
-                    onChange={(e) => {
-                      setPasswordInput(e.target.value);
-                      if (loginError) setLoginError('');
-                    }}
-                    placeholder="Digite a senha"
-                    className="w-full h-11 pl-10 pr-10 bg-[#eff4ff] rounded-lg text-sm text-[#0b1c30] placeholder:text-[#3c4a42]/50 focus:outline-none focus:bg-white focus:ring-2 focus:ring-[#10b981]/30 transition-all border border-transparent focus:border-[#10b981]"
-                  />
-                  <button
-                    type="button"
-                    onClick={() => setShowPassword(!showPassword)}
-                    className="absolute right-3 text-[#3c4a42]/70 hover:text-[#0b1c30] cursor-pointer"
-                  >
-                    <span className="material-symbols-outlined text-[18px]">
-                      {showPassword ? 'visibility_off' : 'visibility'}
-                    </span>
-                  </button>
-                </div>
-              </div>
+            <div className="flex flex-col gap-2 pt-1">
+              <button
+                type="button"
+                disabled={authBusy}
+                onClick={handleGoogleSignIn}
+                className="w-full h-11 rounded-xl bg-[#0b1c30] hover:bg-slate-800 disabled:opacity-60 text-white font-semibold text-xs flex items-center justify-center gap-2 shadow-xs active:scale-[0.98] transition-all cursor-pointer"
+              >
+                <span className="material-symbols-outlined text-[18px]">login</span>
+                <span>{authBusy ? 'Conectando ao Google...' : 'Entrar com Google'}</span>
+              </button>
 
-              <div className="flex flex-col gap-2 pt-1">
-                <button
-                  type="submit"
-                  className="w-full h-11 rounded-xl bg-[#10b981] hover:bg-[#059669] text-white font-semibold text-xs flex items-center justify-center gap-1.5 shadow-xs active:scale-[0.98] transition-all cursor-pointer"
-                >
-                  <span className="material-symbols-outlined text-[16px]">login</span>
-                  <span>Entrar no Painel</span>
-                </button>
-
-                <button
-                  type="button"
-                  onClick={() => {
-                    setShowLoginModal(false);
-                    setPasswordInput('');
-                    setLoginError('');
-                  }}
-                  className="w-full h-9 rounded-xl bg-slate-100 hover:bg-slate-200 text-[#3c4a42] font-semibold text-xs transition-colors cursor-pointer"
-                >
-                  Cancelar e voltar
-                </button>
-              </div>
-            </form>
+              <button
+                type="button"
+                disabled={authBusy}
+                onClick={() => {
+                  setShowLoginModal(false);
+                  setLoginError('');
+                }}
+                className="w-full h-9 rounded-xl bg-slate-100 hover:bg-slate-200 text-[#3c4a42] font-semibold text-xs transition-colors cursor-pointer"
+              >
+                Cancelar e voltar
+              </button>
+            </div>
           </div>
         </div>
       )}

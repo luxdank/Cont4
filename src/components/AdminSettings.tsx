@@ -5,6 +5,9 @@ import { compressImageFile } from '../utils/imageCompressor';
 import { testConnection } from '../firebase';
 import { testEvolutionConnection } from '../utils/evolutionService';
 
+import { getPublicBioUrl } from '../utils/firestoreService';
+import { formatBrazilianPhone } from '../utils/phone';
+
 interface AdminSettingsProps {
   config: CompanyConfig;
   sectors: WhatsAppSector[];
@@ -26,9 +29,11 @@ export const AdminSettings: React.FC<AdminSettingsProps> = ({
   const [bioSubtitle, setBioSubtitle] = useState(config.bioSubtitle);
   const [logoUrl, setLogoUrl] = useState(config.logoUrl || DEFAULT_AVATAR_URL);
   const [primaryColor, setPrimaryColor] = useState(config.primaryColor || '#10B981');
-  const [bioSlug, setBioSlug] = useState(config.bioSlug || 'seulink.bio/suaempresa');
+  const [bioSlug, setBioSlug] = useState(config.bioSlug || 'seulink.bio/novaisp');
+  const [officialPhone, setOfficialPhone] = useState(config.officialPhone || sectors[0]?.phone || '');
   const [googleScriptUrl, setGoogleScriptUrl] = useState(config.googleScriptUrl || '');
   const [detectedOrigin, setDetectedOrigin] = useState(config.detectedOrigin || 'Instagram Bio');
+  const [copiedScript, setCopiedScript] = useState(false);
 
   // Evolution API state
   const [evolutionApiUrl, setEvolutionApiUrl] = useState(config.evolutionApiUrl || '');
@@ -52,14 +57,20 @@ export const AdminSettings: React.FC<AdminSettingsProps> = ({
   // Sectors list editable copy
   const [sectorList, setSectorList] = useState<WhatsAppSector[]>(sectors);
 
-  // Sync state whenever props change from Firestore
+  const sectorSaveTimerRef = React.useRef<ReturnType<typeof setTimeout> | null>(null);
+  const pendingSectorsRef = React.useRef<WhatsAppSector[] | null>(null);
+  const onSaveSectorsRef = React.useRef(onSaveSectors);
+  onSaveSectorsRef.current = onSaveSectors;
+
+  // Sync state whenever persisted config fields change from Firestore (ignoring totalVisits telemetry)
   React.useEffect(() => {
     setCompanyName(config.name);
     setBioHeadline(config.bioHeadline);
     setBioSubtitle(config.bioSubtitle);
-    if (config.logoUrl) setLogoUrl(config.logoUrl);
+    setLogoUrl(config.logoUrl || '');
     if (config.primaryColor) setPrimaryColor(config.primaryColor);
     if (config.bioSlug) setBioSlug(config.bioSlug);
+    setOfficialPhone(config.officialPhone || sectors[0]?.phone || '');
     if (config.googleScriptUrl !== undefined) setGoogleScriptUrl(config.googleScriptUrl);
     if (config.detectedOrigin) setDetectedOrigin(config.detectedOrigin);
     if (config.evolutionApiUrl !== undefined) setEvolutionApiUrl(config.evolutionApiUrl);
@@ -70,10 +81,31 @@ export const AdminSettings: React.FC<AdminSettingsProps> = ({
     if (config.evolutionSendToCompany !== undefined) setEvolutionSendToCompany(config.evolutionSendToCompany);
     if (config.evolutionClientMessageTemplate !== undefined) setEvolutionClientMessageTemplate(config.evolutionClientMessageTemplate);
     if (config.evolutionCompanyMessageTemplate !== undefined) setEvolutionCompanyMessageTemplate(config.evolutionCompanyMessageTemplate);
-  }, [config]);
+  }, [
+    config.name,
+    config.bioHeadline,
+    config.bioSubtitle,
+    config.logoUrl,
+    config.primaryColor,
+    config.bioSlug,
+    config.officialPhone,
+    config.googleScriptUrl,
+    config.detectedOrigin,
+    config.evolutionApiUrl,
+    config.evolutionApiKey,
+    config.evolutionInstanceName,
+    config.evolutionAutoSendEnabled,
+    config.evolutionSendToClient,
+    config.evolutionSendToCompany,
+    config.evolutionClientMessageTemplate,
+    config.evolutionCompanyMessageTemplate,
+    sectors,
+  ]);
 
   React.useEffect(() => {
-    setSectorList(sectors);
+    if (!pendingSectorsRef.current) {
+      setSectorList(sectors);
+    }
   }, [sectors]);
 
   // UI Micro-interactions
@@ -109,10 +141,7 @@ export const AdminSettings: React.FC<AdminSettingsProps> = ({
 
   // Copy Bio URL
   const handleCopyUrl = () => {
-    const appUrl =
-      typeof window !== 'undefined' && window.location.origin
-        ? window.location.origin
-        : `https://${bioSlug}`;
+    const appUrl = getPublicBioUrl();
     navigator.clipboard.writeText(appUrl).catch(() => {});
     setCopied(true);
     setTimeout(() => setCopied(false), 2000);
@@ -124,7 +153,7 @@ export const AdminSettings: React.FC<AdminSettingsProps> = ({
       id: `sector-${Date.now()}`,
       name: 'Novo Setor',
       icon: 'support_agent',
-      phone: '(21) 2762-5350',
+      phone: officialPhone || sectors[0]?.phone || '(11) 99999-0000',
       initialMessage: 'Olá, gostaria de informações!',
       isOnline: true,
       responseTime: '~5 min',
@@ -135,13 +164,35 @@ export const AdminSettings: React.FC<AdminSettingsProps> = ({
     onSaveSectors(updated);
   };
 
+  React.useEffect(() => {
+    return () => {
+      if (sectorSaveTimerRef.current) {
+        clearTimeout(sectorSaveTimerRef.current);
+        sectorSaveTimerRef.current = null;
+      }
+      if (pendingSectorsRef.current) {
+        onSaveSectorsRef.current(pendingSectorsRef.current);
+        pendingSectorsRef.current = null;
+      }
+    };
+  }, []);
+
   // Update a sector property
-  const handleUpdateSector = (id: string, field: keyof WhatsAppSector, value: any) => {
-    setSectorList((prev) => {
-      const updated = prev.map((s) => (s.id === id ? { ...s, [field]: value } : s));
+  const handleUpdateSector = (id: string, field: keyof WhatsAppSector, value: unknown) => {
+    const updated = sectorList.map((s) => (s.id === id ? { ...s, [field]: value } : s));
+    setSectorList(updated);
+
+    if (sectorSaveTimerRef.current) clearTimeout(sectorSaveTimerRef.current);
+    if (field === 'isOnline' || field === 'colorType') {
+      pendingSectorsRef.current = null;
       onSaveSectors(updated);
-      return updated;
-    });
+    } else {
+      pendingSectorsRef.current = updated;
+      sectorSaveTimerRef.current = setTimeout(() => {
+        pendingSectorsRef.current = null;
+        onSaveSectors(updated);
+      }, 800);
+    }
   };
 
   // Remove a sector
@@ -204,13 +255,15 @@ export const AdminSettings: React.FC<AdminSettingsProps> = ({
       // Instant autosave so it syncs immediately to the Bio without needing to scroll down
       const updatedConfig: CompanyConfig = {
         ...config,
-        name: companyName.trim() || config.name || 'Nova ISP',
+        name: companyName.trim() || config.name || 'Minha Empresa',
         bioHeadline: bioHeadline.trim() || 'Olá! Como podemos ajudar?',
         bioSubtitle: bioSubtitle.trim(),
         logoUrl: compressedDataUrl,
         primaryColor,
         bioSlug: bioSlug.trim(),
+        officialPhone: officialPhone.trim(),
         googleScriptUrl: googleScriptUrl.trim(),
+        sheetsConnected: Boolean(googleScriptUrl.trim()),
         detectedOrigin: detectedOrigin.trim(),
         evolutionApiUrl: evolutionApiUrl.trim(),
         evolutionApiKey: evolutionApiKey.trim(),
@@ -239,13 +292,15 @@ export const AdminSettings: React.FC<AdminSettingsProps> = ({
     setLogoUrl(newUrl);
     const updatedConfig: CompanyConfig = {
       ...config,
-      name: companyName.trim() || config.name || 'Nova ISP',
+      name: companyName.trim() || config.name || 'Minha Empresa',
       bioHeadline: bioHeadline.trim() || 'Olá! Como podemos ajudar?',
       bioSubtitle: bioSubtitle.trim(),
-      logoUrl: newUrl.trim() || DEFAULT_AVATAR_URL,
+      logoUrl: newUrl.trim(),
       primaryColor,
       bioSlug: bioSlug.trim(),
+      officialPhone: officialPhone.trim(),
       googleScriptUrl: googleScriptUrl.trim(),
+      sheetsConnected: Boolean(googleScriptUrl.trim()),
       detectedOrigin: detectedOrigin.trim(),
       evolutionApiUrl: evolutionApiUrl.trim(),
       evolutionApiKey: evolutionApiKey.trim(),
@@ -298,13 +353,15 @@ export const AdminSettings: React.FC<AdminSettingsProps> = ({
     setIsSaving(true);
     const updatedConfig: CompanyConfig = {
       ...config,
-      name: companyName.trim() || config.name || 'Nova ISP',
+      name: companyName.trim() || config.name || 'Minha Empresa',
       bioHeadline: bioHeadline.trim() || 'Olá! Como podemos ajudar?',
       bioSubtitle: bioSubtitle.trim(),
-      logoUrl: logoUrl.trim() || DEFAULT_AVATAR_URL,
+      logoUrl: logoUrl.trim(),
       primaryColor,
       bioSlug: bioSlug.trim(),
+      officialPhone: officialPhone.trim(),
       googleScriptUrl: googleScriptUrl.trim(),
+      sheetsConnected: Boolean(googleScriptUrl.trim()),
       detectedOrigin: detectedOrigin.trim(),
       evolutionApiUrl: evolutionApiUrl.trim(),
       evolutionApiKey: evolutionApiKey.trim(),
@@ -316,6 +373,10 @@ export const AdminSettings: React.FC<AdminSettingsProps> = ({
       evolutionCompanyMessageTemplate,
     };
 
+    if (sectorSaveTimerRef.current) {
+      clearTimeout(sectorSaveTimerRef.current);
+      sectorSaveTimerRef.current = null;
+    }
     onSaveConfig(updatedConfig);
     onSaveSectors(sectorList);
 
@@ -334,16 +395,15 @@ export const AdminSettings: React.FC<AdminSettingsProps> = ({
 
   return (
     <div className="flex flex-col w-full max-w-lg mx-auto pb-32 pt-2 px-4 gap-4">
-      {/* Header Intro Delight */}
+      {/* Header Intro */}
       <div className="flex flex-col gap-2 mt-1">
-        <div className="flex items-center justify-between">
+        <div className="flex items-center justify-between gap-2">
           <div>
-            <div className="inline-flex items-center gap-1.5 text-[#006c49] font-bold text-xs uppercase tracking-wider">
-              <span className="w-2 h-2 rounded-full bg-[#10b981] animate-pulse"></span>
-              <span>Painel de Ajustes</span>
-            </div>
+            <span className="text-[#006c49] font-bold text-[11px] uppercase tracking-wider font-mono">
+              Painel Administrativo
+            </span>
             <h2 className="font-display font-bold text-xl text-[#0b1c30]">
-              Configuração do Link
+              Configuração da Empresa
             </h2>
           </div>
 
@@ -351,7 +411,7 @@ export const AdminSettings: React.FC<AdminSettingsProps> = ({
             onClick={handleSaveAll}
             type="button"
             disabled={isSaving}
-            className={`px-4 py-2 rounded-full font-bold text-xs shadow-sm active:scale-95 transition-all flex items-center gap-1.5 cursor-pointer ${
+            className={`px-4 py-2 rounded-full font-bold text-xs shadow-sm active:scale-95 transition-all flex items-center gap-1.5 cursor-pointer whitespace-nowrap shrink-0 ${
               savedSuccess
                 ? 'bg-[#006c49] text-white'
                 : 'bg-[#10b981] hover:bg-[#059669] text-white'
@@ -363,11 +423,6 @@ export const AdminSettings: React.FC<AdminSettingsProps> = ({
             <span>{isSaving ? 'Salvando...' : savedSuccess ? 'Salvo!' : 'Salvar Alterações'}</span>
           </button>
         </div>
-
-        <div className="flex items-center gap-1.5 px-2.5 py-1 rounded-full bg-emerald-50 text-[#006c49] text-[11px] font-semibold border border-emerald-200/80 w-fit">
-          <span className="w-1.5 h-1.5 rounded-full bg-emerald-500 animate-pulse"></span>
-          <span>Alterações gravadas no Firebase Firestore com persistência permanente</span>
-        </div>
       </div>
 
       {/* Quick Share Bar */}
@@ -378,7 +433,7 @@ export const AdminSettings: React.FC<AdminSettingsProps> = ({
           </div>
           <div className="flex flex-col min-w-0">
             <span className="text-[10px] text-[#3c4a42] uppercase font-semibold">
-              Seu link bio ativo
+              Link público da Bio
             </span>
             <span className="text-xs sm:text-sm text-[#0b1c30] font-semibold truncate font-mono">
               {typeof window !== 'undefined' && window.location.host
@@ -388,12 +443,12 @@ export const AdminSettings: React.FC<AdminSettingsProps> = ({
           </div>
         </div>
 
-        <div className="flex items-center gap-2">
+        <div className="flex items-center gap-2 shrink-0">
           <a
             href="/"
             target="_blank"
             rel="noopener noreferrer"
-            className="px-3 py-1.5 rounded-full text-xs font-semibold shadow-xs active:scale-95 transition-all flex items-center justify-center gap-1 bg-white text-[#0b1c30] hover:text-[#006c49] border border-slate-200"
+            className="px-3 py-1.5 rounded-full text-xs font-semibold shadow-xs active:scale-95 transition-all flex items-center justify-center gap-1 bg-white text-[#0b1c30] hover:text-[#006c49] border border-slate-200 whitespace-nowrap"
           >
             <span className="material-symbols-outlined text-[15px]">open_in_new</span>
             <span>Abrir Bio</span>
@@ -402,11 +457,7 @@ export const AdminSettings: React.FC<AdminSettingsProps> = ({
           <button
             onClick={handleCopyUrl}
             type="button"
-            className={`px-3 py-1.5 rounded-full text-xs font-semibold shadow-xs active:scale-95 transition-all flex items-center justify-center gap-1 ${
-              copied
-                ? 'bg-[#10b981] text-white'
-                : 'bg-[#10b981] text-white hover:bg-[#059669]'
-            }`}
+            className="px-3 py-1.5 rounded-full text-xs font-semibold shadow-xs active:scale-95 transition-all flex items-center justify-center gap-1 bg-[#10b981] text-white hover:bg-[#059669] whitespace-nowrap cursor-pointer"
           >
             <span className="material-symbols-outlined text-[16px]">
               {copied ? 'done' : 'content_copy'}
@@ -427,29 +478,44 @@ export const AdminSettings: React.FC<AdminSettingsProps> = ({
           </h3>
         </div>
 
-        {/* Nome */}
-        <div className="flex flex-col gap-1">
-          <label className="text-xs font-semibold text-[#0b1c30]">
-            Nome da Empresa
-          </label>
-          <input
-            type="text"
-            value={companyName}
-            onChange={(e) => setCompanyName(e.target.value)}
-            className="w-full h-10 px-3 rounded-lg bg-[#eff4ff] text-xs sm:text-sm text-[#0b1c30] shadow-xs focus:outline-none focus:ring-2 focus:ring-[#10b981]/40 border border-transparent focus:border-[#10b981]"
-          />
+        {/* Nome & Telefone Oficial */}
+        <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+          <div className="flex flex-col gap-1">
+            <label className="text-xs font-semibold text-[#0b1c30]">
+              Nome da Empresa
+            </label>
+            <input
+              type="text"
+              value={companyName}
+              onChange={(e) => setCompanyName(e.target.value)}
+              className="w-full h-10 px-3 rounded-lg bg-[#eff4ff] text-xs sm:text-sm text-[#0b1c30] shadow-xs focus:outline-none focus:ring-2 focus:ring-[#10b981]/40 border border-transparent focus:border-[#10b981]"
+            />
+          </div>
+
+          <div className="flex flex-col gap-1">
+            <label className="text-xs font-semibold text-[#0b1c30]">
+              WhatsApp Oficial
+            </label>
+            <input
+              type="tel"
+              value={officialPhone}
+              onChange={(e) => setOfficialPhone(formatBrazilianPhone(e.target.value))}
+              placeholder="(11) 99999-0000"
+              className="w-full h-10 px-3 rounded-lg bg-[#eff4ff] text-xs sm:text-sm font-mono text-[#0b1c30] shadow-xs focus:outline-none focus:ring-2 focus:ring-[#10b981]/40 border border-transparent focus:border-[#10b981]"
+            />
+          </div>
         </div>
 
         {/* Link Personalizado da Bio */}
         <div className="flex flex-col gap-1">
           <label className="text-xs font-semibold text-[#0b1c30]">
-            Link Personalizado da Bio (Domínio ou Redirecionamento)
+            Domínio / Apelido de Exibição
           </label>
           <input
             type="text"
             value={bioSlug}
             onChange={(e) => setBioSlug(e.target.value)}
-            placeholder="Ex: novaisp.com.br ou seulink.bio/novaisp"
+            placeholder="Ex: seulink.bio/novaisp"
             className="w-full h-10 px-3 rounded-lg bg-[#eff4ff] text-xs sm:text-sm text-[#0b1c30] shadow-xs focus:outline-none focus:ring-2 focus:ring-[#10b981]/40 border border-transparent focus:border-[#10b981] font-mono"
           />
         </div>
@@ -517,9 +583,9 @@ export const AdminSettings: React.FC<AdminSettingsProps> = ({
                   </span>
                   <span className="text-[9px] font-bold">Salvando...</span>
                 </div>
-              ) : (
+              ) : logoUrl.trim() ? (
                 <img
-                  src={logoUrl}
+                  src={logoUrl.trim()}
                   alt="Logo preview"
                   referrerPolicy="no-referrer"
                   className="w-full h-full object-cover"
@@ -537,6 +603,13 @@ export const AdminSettings: React.FC<AdminSettingsProps> = ({
                     }
                   }}
                 />
+              ) : (
+                <div
+                  className="w-full h-full flex items-center justify-center text-white font-display font-bold text-lg"
+                  style={{ backgroundColor: primaryColor || '#10b981' }}
+                >
+                  {(companyName || 'E').slice(0, 2).toUpperCase()}
+                </div>
               )}
             </div>
 
@@ -885,8 +958,8 @@ export const AdminSettings: React.FC<AdminSettingsProps> = ({
             <span className="font-mono text-[#0b1c30] truncate font-medium">gen-lang-client-0573118045</span>
           </div>
           <div className="p-2.5 rounded-lg bg-slate-50 border border-slate-200/60 flex flex-col gap-0.5">
-            <span className="text-[10px] text-slate-400 font-semibold uppercase">Coleções Ativas</span>
-            <span className="font-mono text-[#006c49] font-medium">/config, /sectors, /links, /leads</span>
+            <span className="text-[10px] text-slate-400 font-semibold uppercase">Estrutura Firestore</span>
+            <span className="font-mono text-[#006c49] font-medium truncate">/config · /links · /leads</span>
           </div>
         </div>
 
@@ -1098,7 +1171,7 @@ export const AdminSettings: React.FC<AdminSettingsProps> = ({
                   className="w-4 h-4 rounded text-[#10b981] focus:ring-[#10b981]"
                 />
                 <span>
-                  Enviar alerta com os dados do lead para o WhatsApp da equipe no número <strong>(21) 2762-5350</strong>
+                  Enviar alerta com os dados do lead para o WhatsApp da equipe ({officialPhone || 'WhatsApp Oficial'})
                 </span>
               </label>
             </div>
@@ -1128,7 +1201,7 @@ export const AdminSettings: React.FC<AdminSettingsProps> = ({
               <div className="flex flex-col gap-1 pt-1">
                 <div className="flex items-center justify-between">
                   <label className="text-xs font-semibold text-[#0b1c30]">
-                    Mensagem de Alerta para a Central (21) 2762-5350
+                    Mensagem de Alerta para a Central ({officialPhone || 'Equipe'})
                   </label>
                   <span className="text-[10px] text-slate-500">
                     Tags: <code>{'{nome}'}</code>, <code>{'{telefone}'}</code>, <code>{'{setor}'}</code>
@@ -1258,6 +1331,35 @@ function doPost(e) {
     return ContentService.createTextOutput(JSON.stringify({error: err.message}))
       .setMimeType(ContentService.MimeType.JSON);
   }
+}
+
+// 3. Leitura para recuperar leads salvos na planilha
+function doGet(e) {
+  try {
+    var ss = SpreadsheetApp.getActiveSpreadsheet();
+    var sheet = ss.getSheetByName("Leads") || ss.getActiveSheet();
+    var values = sheet.getDataRange().getDisplayValues();
+    var leads = [];
+    for (var i = 1; i < values.length; i++) {
+      var row = values[i];
+      if (!row[1] && !row[2]) continue;
+      leads.push({
+        timestamp: row[0] || "",
+        name: row[1] || "",
+        phone: row[2] || "",
+        cep: row[3] || "",
+        sector: row[4] || "Comercial",
+        issue: row[5] || "",
+        origin: row[6] || "Google Sheets",
+        status: row[7] || "Redirecionado"
+      });
+    }
+    return ContentService.createTextOutput(JSON.stringify({ leads: leads }))
+      .setMimeType(ContentService.MimeType.JSON);
+  } catch (err) {
+    return ContentService.createTextOutput(JSON.stringify({ error: err.message }))
+      .setMimeType(ContentService.MimeType.JSON);
+  }
 }`}
             </pre>
 
@@ -1281,7 +1383,6 @@ function criarPlanilhaSmartLink() {
   ];
   sheet.appendRow(headers);
 
-  // Estilização do cabeçalho
   var header = sheet.getRange(1, 1, 1, headers.length);
   header.setBackground("#10B981");
   header.setFontColor("#FFFFFF");
@@ -1320,14 +1421,50 @@ function doPost(e) {
     return ContentService.createTextOutput(JSON.stringify({error: err.message}))
       .setMimeType(ContentService.MimeType.JSON);
   }
-}`);
-                alert('Código copiado com sucesso!');
+}
+
+// 3. Leitura para recuperar leads salvos na planilha
+function doGet(e) {
+  try {
+    var ss = SpreadsheetApp.getActiveSpreadsheet();
+    var sheet = ss.getSheetByName("Leads") || ss.getActiveSheet();
+    var values = sheet.getDataRange().getDisplayValues();
+    var leads = [];
+    for (var i = 1; i < values.length; i++) {
+      var row = values[i];
+      if (!row[1] && !row[2]) continue;
+      leads.push({
+        timestamp: row[0] || "",
+        name: row[1] || "",
+        phone: row[2] || "",
+        cep: row[3] || "",
+        sector: row[4] || "Comercial",
+        issue: row[5] || "",
+        origin: row[6] || "Google Sheets",
+        status: row[7] || "Redirecionado"
+      });
+    }
+    return ContentService.createTextOutput(JSON.stringify({ leads: leads }))
+      .setMimeType(ContentService.MimeType.JSON);
+  } catch (err) {
+    return ContentService.createTextOutput(JSON.stringify({ error: err.message }))
+      .setMimeType(ContentService.MimeType.JSON);
+  }
+}`).catch(() => {});
+                setCopiedScript(true);
+                setTimeout(() => setCopiedScript(false), 2500);
               }}
               type="button"
-              className="h-10 rounded-xl bg-[#10b981] hover:bg-[#059669] text-white text-xs font-semibold flex items-center justify-center gap-1.5 shadow-xs transition-all active:scale-95"
+              className="h-10 rounded-xl bg-[#10b981] hover:bg-[#059669] text-white text-xs font-semibold flex items-center justify-center gap-1.5 shadow-xs transition-all active:scale-95 cursor-pointer"
             >
-              <span className="material-symbols-outlined text-[16px]">content_copy</span>
-              <span>Copiar Código Completo do Google Apps Script</span>
+              <span className="material-symbols-outlined text-[16px]">
+                {copiedScript ? 'done' : 'content_copy'}
+              </span>
+              <span>
+                {copiedScript
+                  ? 'Código Copiado!'
+                  : 'Copiar Código Completo do Google Apps Script'}
+              </span>
             </button>
           </div>
         </div>

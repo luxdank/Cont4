@@ -7,8 +7,9 @@ service cloud.firestore {
       allow read, write: if false;
     }
 
+    // Core Helpers
     function isValidId(id) {
-      return id is string && id.size() <= 128 && id.matches('^[a-zA-Z0-9_\\-]+$');
+      return id is string && id.size() >= 1 && id.size() <= 128 && id.matches('^[a-zA-Z0-9_\\-]+$');
     }
 
     function incoming() {
@@ -19,75 +20,310 @@ service cloud.firestore {
       return resource.data;
     }
 
+    function isSignedIn() {
+      return request.auth != null;
+    }
+
+    function isVerified() {
+      return isSignedIn() && request.auth.token.email_verified == true;
+    }
+
+    function isAdmin() {
+      return isVerified()
+        && request.auth.token.email is string
+        && request.auth.token.email.lower() in ['lhgsdos@gmail.com', 'midia.adevip@gmail.com'];
+    }
+
+    // Entity Validation Blueprints
     function isValidCompanyConfig(data) {
-      return data.name is string && data.name.size() > 0 && data.name.size() <= 200;
+      return data.keys().hasAll(['name', 'bioHeadline', 'primaryColor'])
+        && data.keys().hasOnly([
+          'name', 'bioHeadline', 'bioSubtitle', 'logoUrl', 'verified',
+          'onlineStatus', 'onlineLabel', 'primaryColor', 'bioSlug', 'officialPhone',
+          'googleScriptUrl', 'sheetsConnected', 'detectedOrigin', 'securityNoticeText',
+          'totalVisits'
+        ])
+        && data.name is string && data.name.size() >= 1 && data.name.size() <= 100
+        && data.bioHeadline is string && data.bioHeadline.size() >= 1 && data.bioHeadline.size() <= 200
+        && (!('bioSubtitle' in data) || (data.bioSubtitle is string && data.bioSubtitle.size() <= 300))
+        && (!('logoUrl' in data) || (data.logoUrl is string && data.logoUrl.size() <= 100000))
+        && (!('verified' in data) || data.verified is bool)
+        && (!('onlineStatus' in data) || data.onlineStatus is bool)
+        && (!('onlineLabel' in data) || (data.onlineLabel is string && data.onlineLabel.size() <= 50))
+        && data.primaryColor is string && data.primaryColor.size() >= 3 && data.primaryColor.size() <= 30
+        && (!('bioSlug' in data) || (data.bioSlug is string && data.bioSlug.size() <= 100))
+        && (!('officialPhone' in data) || (data.officialPhone is string && data.officialPhone.size() <= 30))
+        && (!('googleScriptUrl' in data) || (data.googleScriptUrl is string && data.googleScriptUrl.size() <= 500))
+        && (!('sheetsConnected' in data) || data.sheetsConnected is bool)
+        && (!('detectedOrigin' in data) || (data.detectedOrigin is string && data.detectedOrigin.size() <= 100))
+        && (!('securityNoticeText' in data) || (data.securityNoticeText is string && data.securityNoticeText.size() <= 300))
+        && (!('totalVisits' in data) || (data.totalVisits is number && data.totalVisits >= 0));
+    }
+
+    function isValidIntegrations(data) {
+      return data.keys().hasAll(['evolutionAutoSendEnabled'])
+        && data.keys().hasOnly([
+          'evolutionApiUrl', 'evolutionApiKey', 'evolutionInstanceName',
+          'evolutionAutoSendEnabled', 'evolutionSendToClient', 'evolutionSendToCompany',
+          'evolutionClientMessageTemplate', 'evolutionCompanyMessageTemplate'
+        ])
+        && (!('evolutionApiUrl' in data) || (data.evolutionApiUrl is string && data.evolutionApiUrl.size() <= 500))
+        && (!('evolutionApiKey' in data) || (data.evolutionApiKey is string && data.evolutionApiKey.size() <= 300))
+        && (!('evolutionInstanceName' in data) || (data.evolutionInstanceName is string && data.evolutionInstanceName.size() <= 100))
+        && data.evolutionAutoSendEnabled is bool
+        && (!('evolutionSendToClient' in data) || data.evolutionSendToClient is bool)
+        && (!('evolutionSendToCompany' in data) || data.evolutionSendToCompany is bool)
+        && (!('evolutionClientMessageTemplate' in data) || (data.evolutionClientMessageTemplate is string && data.evolutionClientMessageTemplate.size() <= 1000))
+        && (!('evolutionCompanyMessageTemplate' in data) || (data.evolutionCompanyMessageTemplate is string && data.evolutionCompanyMessageTemplate.size() <= 1000));
     }
 
     function isValidSector(data) {
-      return data.id is string && isValidId(data.id)
-        && data.name is string && data.name.size() > 0 && data.name.size() <= 200;
+      return data.keys().hasAll(['id', 'name', 'phone', 'initialMessage'])
+        && data.keys().hasOnly(['id', 'name', 'icon', 'phone', 'initialMessage', 'isOnline', 'responseTime', 'colorType'])
+        && isValidId(data.id)
+        && data.name is string && data.name.size() >= 1 && data.name.size() <= 100
+        && (!('icon' in data) || (data.icon is string && data.icon.size() <= 50))
+        && data.phone is string && data.phone.size() >= 1 && data.phone.size() <= 30
+        && data.initialMessage is string && data.initialMessage.size() <= 500
+        && (!('isOnline' in data) || data.isOnline is bool)
+        && (!('responseTime' in data) || (data.responseTime is string && data.responseTime.size() <= 50))
+        && (!('colorType' in data) || data.colorType in ['primary', 'secondary', 'tertiary', 'neutral']);
     }
 
     function isValidBioLink(data) {
-      return data.id is string && isValidId(data.id)
-        && data.title is string && data.title.size() > 0 && data.title.size() <= 200;
+      return data.keys().hasAll(['id', 'title', 'sectorId', 'active', 'order'])
+        && data.keys().hasOnly([
+          'id', 'title', 'subtitle', 'sectorId', 'responseTime', 'badgeIcon',
+          'icon', 'imageUrl', 'colorType', 'customMessage', 'customUrl', 'active', 'order',
+          'redirectToWhatsApp', 'formTitle', 'formSubtitle', 'nameLabel', 'phoneLabel',
+          'askQuestion', 'questionLabel', 'questionOptions',
+          'askExtraField', 'extraFieldLabel', 'extraFieldPlaceholder', 'extraFieldType'
+        ])
+        && isValidId(data.id)
+        && data.title is string && data.title.size() >= 1 && data.title.size() <= 120
+        && (!('subtitle' in data) || (data.subtitle is string && data.subtitle.size() <= 200))
+        && data.sectorId is string && isValidId(data.sectorId)
+        && (!('responseTime' in data) || (data.responseTime is string && data.responseTime.size() <= 50))
+        && (!('badgeIcon' in data) || (data.badgeIcon is string && data.badgeIcon.size() <= 50))
+        && (!('icon' in data) || (data.icon is string && data.icon.size() <= 50))
+        && (!('imageUrl' in data) || (data.imageUrl is string && data.imageUrl.size() <= 100000))
+        && (!('colorType' in data) || data.colorType in ['primary', 'secondary', 'tertiary', 'neutral'])
+        && (!('customMessage' in data) || (data.customMessage is string && data.customMessage.size() <= 500))
+        && (!('customUrl' in data) || (data.customUrl is string && data.customUrl.size() <= 500))
+        && data.active is bool
+        && data.order is number && data.order >= 0 && data.order <= 1000
+        && (!('redirectToWhatsApp' in data) || data.redirectToWhatsApp is bool)
+        && (!('formTitle' in data) || (data.formTitle is string && data.formTitle.size() <= 120))
+        && (!('formSubtitle' in data) || (data.formSubtitle is string && data.formSubtitle.size() <= 300))
+        && (!('nameLabel' in data) || (data.nameLabel is string && data.nameLabel.size() <= 80))
+        && (!('phoneLabel' in data) || (data.phoneLabel is string && data.phoneLabel.size() <= 80))
+        && (!('askQuestion' in data) || data.askQuestion is bool)
+        && (!('questionLabel' in data) || (data.questionLabel is string && data.questionLabel.size() <= 150))
+        && (!('questionOptions' in data) || (
+          data.questionOptions is list
+          && data.questionOptions.size() <= 12
+          && (data.questionOptions.size() == 0 || (data.questionOptions[0] is string && data.questionOptions[0].size() <= 80))
+        ))
+        && (!('askExtraField' in data) || data.askExtraField is bool)
+        && (!('extraFieldLabel' in data) || (data.extraFieldLabel is string && data.extraFieldLabel.size() <= 80))
+        && (!('extraFieldPlaceholder' in data) || (data.extraFieldPlaceholder is string && data.extraFieldPlaceholder.size() <= 120))
+        && (!('extraFieldType' in data) || data.extraFieldType in ['cep', 'text']);
     }
 
     function isValidLead(data) {
-      return data.id is string && isValidId(data.id)
-        && data.name is string && data.name.size() > 0 && data.name.size() <= 200
-        && data.phone is string && data.phone.size() > 0;
+      return data.keys().hasAll(['id', 'name', 'phone', 'sector', 'status'])
+        && data.keys().hasOnly([
+          'id', 'timestamp', 'fullDate', 'name', 'phone', 'sector',
+          'sectorId', 'origin', 'status', 'initials', 'issue', 'questionLabel', 'cep', 'extraLabel'
+        ])
+        && isValidId(data.id)
+        && (!('timestamp' in data) || (data.timestamp is string && data.timestamp.size() <= 50))
+        && (!('fullDate' in data) || (data.fullDate is string && data.fullDate.size() <= 60))
+        && data.name is string && data.name.size() >= 1 && data.name.size() <= 120
+        && data.phone is string && data.phone.size() >= 1 && data.phone.size() <= 30
+        && data.sector is string && data.sector.size() >= 1 && data.sector.size() <= 100
+        && (!('sectorId' in data) || (data.sectorId is string && data.sectorId.size() <= 64))
+        && (!('origin' in data) || (data.origin is string && data.origin.size() <= 100))
+        && data.status in ['redirected', 'pending', 'contacted']
+        && (!('initials' in data) || (data.initials is string && data.initials.size() <= 10))
+        && (!('issue' in data) || (data.issue is string && data.issue.size() <= 300))
+        && (!('questionLabel' in data) || (data.questionLabel is string && data.questionLabel.size() <= 150))
+        && (!('cep' in data) || (data.cep is string && data.cep.size() <= 150))
+        && (!('extraLabel' in data) || (data.extraLabel is string && data.extraLabel.size() <= 80));
     }
 
     function isValidPixClick(data) {
-      return data.id is string && isValidId(data.id)
-        && data.linkId is string && isValidId(data.linkId);
+      return data.keys().hasAll(['id', 'timestamp', 'linkId', 'linkTitle'])
+        && data.keys().hasOnly(['id', 'timestamp', 'fullDate', 'linkId', 'linkTitle', 'destinationUrl', 'origin'])
+        && isValidId(data.id)
+        && data.timestamp is string && data.timestamp.size() <= 60
+        && (!('fullDate' in data) || (data.fullDate is string && data.fullDate.size() <= 60))
+        && isValidId(data.linkId)
+        && data.linkTitle is string && data.linkTitle.size() >= 1 && data.linkTitle.size() <= 100
+        && (!('destinationUrl' in data) || (data.destinationUrl is string && data.destinationUrl.size() <= 500))
+        && (!('origin' in data) || (data.origin is string && data.origin.size() <= 100));
     }
 
     function isValidLinkClick(data) {
-      return data.id is string && isValidId(data.id)
-        && data.linkId is string && isValidId(data.linkId);
+      return data.keys().hasAll(['id', 'timestamp', 'linkId', 'linkTitle'])
+        && data.keys().hasOnly([
+          'id', 'timestamp', 'fullDate', 'linkId', 'linkTitle',
+          'sectorId', 'sectorName', 'destinationUrl', 'origin', 'isDirectLink'
+        ])
+        && isValidId(data.id)
+        && data.timestamp is string && data.timestamp.size() <= 60
+        && (!('fullDate' in data) || (data.fullDate is string && data.fullDate.size() <= 60))
+        && isValidId(data.linkId)
+        && data.linkTitle is string && data.linkTitle.size() >= 1 && data.linkTitle.size() <= 120
+        && (!('sectorId' in data) || (data.sectorId is string && data.sectorId.size() <= 64))
+        && (!('sectorName' in data) || (data.sectorName is string && data.sectorName.size() <= 100))
+        && (!('destinationUrl' in data) || (data.destinationUrl is string && data.destinationUrl.size() <= 500))
+        && (!('origin' in data) || (data.origin is string && data.origin.size() <= 100))
+        && (!('isDirectLink' in data) || data.isDirectLink is bool);
     }
 
-    // Company Configuration
-    match /config/{configId} {
-      allow read: if true;
-      allow write: if isValidId(configId) && isValidCompanyConfig(incoming());
+    // 1. Public Company Config (/config/public) & Legacy Read Fallback (/config/main)
+    match /config/public {
+      allow get: if true;
+      allow create, update: if isAdmin() && isValidCompanyConfig(incoming());
+      allow delete: if isAdmin();
     }
 
-    // WhatsApp Sectors
+    match /config/main {
+      allow get: if true;
+      allow write: if isAdmin();
+    }
+
+    // 2. Private Integrations (/config/integrations)
+    match /config/integrations {
+      allow get: if isAdmin();
+      allow create, update: if isAdmin() && isValidIntegrations(incoming());
+      allow delete: if isAdmin();
+    }
+
+    // 3. Publicly Incrementable Visit Stats (/stats/{statId})
+    match /stats/{statId} {
+      allow get: if isValidId(statId);
+      allow create: if isValidId(statId)
+        && incoming().keys().hasAll(['totalVisits', 'updatedAt'])
+        && incoming().keys().hasOnly(['totalVisits', 'updatedAt'])
+        && incoming().totalVisits is number && incoming().totalVisits >= 0
+        && incoming().updatedAt is timestamp
+        && (
+          (statId == 'visits' && incoming().totalVisits == 1 && incoming().updatedAt == request.time) ||
+          isAdmin()
+        );
+      allow update: if isValidId(statId)
+        && incoming().keys().hasAll(['totalVisits', 'updatedAt'])
+        && incoming().keys().hasOnly(['totalVisits', 'updatedAt'])
+        && incoming().totalVisits is number && incoming().totalVisits >= 0
+        && incoming().updatedAt is timestamp
+        && (
+          (statId == 'visits'
+            && incoming().diff(existing()).affectedKeys().hasOnly(['totalVisits', 'updatedAt'])
+            && incoming().totalVisits == existing().totalVisits + 1
+            && incoming().updatedAt == request.time) ||
+          isAdmin()
+        );
+    }
+
+    // 4. WhatsApp Sectors (/sectors/{sectorId})
     match /sectors/{sectorId} {
-      allow read: if true;
-      allow create, update: if isValidId(sectorId) && isValidSector(incoming());
-      allow delete: if isValidId(sectorId);
+      allow get: if isValidId(sectorId);
+      allow list: if true;
+      allow create, update: if isAdmin() && isValidId(sectorId)
+        && isValidSector(incoming()) && incoming().id == sectorId;
+      allow delete: if isAdmin() && isValidId(sectorId);
     }
 
-    // Bio Links (Real-time synced)
+    // 5. Bio Links (/links/{linkId})
     match /links/{linkId} {
-      allow read: if true;
-      allow create, update: if isValidId(linkId) && isValidBioLink(incoming());
-      allow delete: if isValidId(linkId);
+      allow get: if isValidId(linkId);
+      allow list: if true;
+      allow create, update: if isAdmin() && isValidId(linkId)
+        && isValidBioLink(incoming()) && incoming().id == linkId;
+      allow delete: if isAdmin() && isValidId(linkId);
     }
 
-    // Captured Leads
+    // 6. Captured Leads (/leads/{leadId}) - PII Protected
     match /leads/{leadId} {
-      allow read: if true;
-      allow create: if isValidId(leadId) && isValidLead(incoming());
-      allow update, delete: if isValidId(leadId);
+      allow get: if isAdmin() && isValidId(leadId);
+      allow list: if isAdmin();
+      allow create: if isValidId(leadId)
+        && isValidLead(incoming()) && incoming().id == leadId
+        && (incoming().status in ['redirected', 'pending'] || isAdmin());
+      allow update: if isAdmin() && isValidId(leadId)
+        && isValidLead(incoming()) && incoming().id == existing().id
+        && incoming().diff(existing()).affectedKeys().hasOnly([
+          'status', 'issue', 'questionLabel', 'cep', 'extraLabel', 'sector', 'sectorId'
+        ]);
+      allow delete: if isAdmin() && isValidId(leadId);
     }
 
-    // Logged PIX payment clicks
+    // 7. PIX Click Telemetry (/pixClicks/{clickId})
     match /pixClicks/{clickId} {
-      allow read: if true;
-      allow create: if isValidId(clickId) && isValidPixClick(incoming());
-      allow delete: if isValidId(clickId);
+      allow get: if isAdmin() && isValidId(clickId);
+      allow list: if isAdmin();
+      allow create: if isValidId(clickId)
+        && isValidPixClick(incoming()) && incoming().id == clickId;
+      allow delete: if isAdmin() && isValidId(clickId);
     }
 
-    // Logged clicks on all bio links
+    // 8. All Link Click Telemetry (/linkClicks/{clickId})
     match /linkClicks/{clickId} {
-      allow read: if true;
-      allow create: if isValidId(clickId) && isValidLinkClick(incoming());
-      allow delete: if isValidId(clickId);
+      allow get: if isAdmin() && isValidId(clickId);
+      allow list: if isAdmin();
+      allow create: if isValidId(clickId)
+        && isValidLinkClick(incoming()) && incoming().id == clickId;
+      allow delete: if isAdmin() && isValidId(clickId);
+    }
+
+    // 9. Read-Only Migration & Recovery Access for Admin across legacy Multi-Tenant paths
+    match /tenants/{tenantId} {
+      allow get, list: if isAdmin();
+
+      match /config/public {
+        allow get: if tenantId == 'novaisp' || isAdmin();
+      }
+      match /config/integrations {
+        allow get: if isAdmin();
+      }
+      match /stats/{statId} {
+        allow get: if isValidId(statId) && (tenantId == 'novaisp' || isAdmin());
+      }
+      match /sectors/{sectorId} {
+        allow get: if isValidId(sectorId) && (tenantId == 'novaisp' || isAdmin());
+        allow list: if tenantId == 'novaisp' || isAdmin();
+      }
+      match /links/{linkId} {
+        allow get: if isValidId(linkId) && (tenantId == 'novaisp' || isAdmin());
+        allow list: if tenantId == 'novaisp' || isAdmin();
+      }
+      match /leads/{leadId} {
+        allow get: if isAdmin() && isValidId(leadId);
+        allow list: if isAdmin();
+      }
+      match /pixClicks/{clickId} {
+        allow get: if isAdmin() && isValidId(clickId);
+        allow list: if isAdmin();
+      }
+      match /linkClicks/{clickId} {
+        allow get: if isAdmin() && isValidId(clickId);
+        allow list: if isAdmin();
+      }
+    }
+
+    match /{path=**}/leads/{leadId} {
+      allow get, list: if isAdmin();
+    }
+    match /{path=**}/pixClicks/{clickId} {
+      allow get, list: if isAdmin();
+    }
+    match /{path=**}/linkClicks/{clickId} {
+      allow get, list: if isAdmin();
+    }
+    match /invites/{inviteId} {
+      allow get, list: if isAdmin();
     }
   }
 }

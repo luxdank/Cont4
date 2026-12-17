@@ -1,6 +1,14 @@
 import { CompanyConfig, WhatsAppSector, BioLinkItem, LeadRecord } from '../types';
 
-export const DEFAULT_AVATAR_URL = 'https://lh3.googleusercontent.com/aida/AEtjO1V_v1os4hcvh8zwG6wyDhaL5tNyCapocovCMo-L1qDWOPWARIOZ0iGxJk6qtQGfCPxobzNm8OMgfVezCIfXtLCTjBzX2otEBdtijsxHNrZNZV1rVPDPm1m49adG0dDwbsZGYaNTb5zVT-0zaBGRz5lTMuOfqt8KawIbyvPaMzGxDarDRGbcNlOBrVu5cY2qmhxXzXnOxHfs9wS0bGz2dtjHl9L3qvVKlqh3PyXUCtsWN8yF27KbAJlxNxLU';
+export const ADMIN_EMAILS = ['lhgsdos@gmail.com', 'midia.adevip@gmail.com'];
+
+export function isAuthorizedAdminEmail(email?: string | null): boolean {
+  if (!email) return false;
+  return ADMIN_EMAILS.includes(email.trim().toLowerCase());
+}
+
+export const DEFAULT_AVATAR_URL =
+  'https://lh3.googleusercontent.com/aida/AEtjO1V_v1os4hcvh8zwG6wyDhaL5tNyCapocovCMo-L1qDWOPWARIOZ0iGxJk6qtQGfCPxobzNm8OMgfVezCIfXtLCTjBzX2otEBdtijsxHNrZNZV1rVPDPm1m49adG0dDwbsZGYaNTb5zVT-0zaBGRz5lTMuOfqt8KawIbyvPaMzGxDarDRGbcNlOBrVu5cY2qmhxXzXnOxHfs9wS0bGz2dtjHl9L3qvVKlqh3PyXUCtsWN8yF27KbAJlxNxLU';
 
 export const INITIAL_COMPANY_CONFIG: CompanyConfig = {
   name: 'Nova ISP',
@@ -12,18 +20,23 @@ export const INITIAL_COMPANY_CONFIG: CompanyConfig = {
   onlineLabel: 'Online agora',
   primaryColor: '#10B981',
   bioSlug: 'seulink.bio/novaisp',
-  googleScriptUrl: 'https://script.google.com/macros/s/AKfycbxBCfyLlinAEnSzx6_miM4yE8JvZCA3G58jndfeFwsCAxfmQlueXIWwjnM6K-zKUV-yAA/exec',
+  officialPhone: '(21) 2762-5350',
+  googleScriptUrl:
+    'https://script.google.com/macros/s/AKfycbxBCfyLlinAEnSzx6_miM4yE8JvZCA3G58jndfeFwsCAxfmQlueXIWwjnM6K-zKUV-yAA/exec',
   sheetsConnected: true,
   detectedOrigin: 'Instagram Bio',
-  securityNoticeText: 'Seus dados são usados exclusivamente para o atendimento com segurança e privacidade.',
+  securityNoticeText:
+    'Seus dados são usados exclusivamente para o atendimento com segurança e privacidade.',
   evolutionApiUrl: '',
   evolutionApiKey: '',
   evolutionInstanceName: '',
   evolutionAutoSendEnabled: false,
   evolutionSendToClient: true,
   evolutionSendToCompany: true,
-  evolutionClientMessageTemplate: 'Olá, {nome}! Recebemos seu contato através da nossa Bio para o setor *{setor}*. Em instantes um de nossos atendentes falará com você! 😊💜',
-  evolutionCompanyMessageTemplate: '🔔 *Novo Lead Capturado na Bio!*\n\n👤 *Nome:* {nome}\n📱 *WhatsApp:* {telefone}\n🎯 *Setor:* {setor}\n📍 *Origem:* {origem}',
+  evolutionClientMessageTemplate:
+    'Olá, {nome}! Recebemos seu contato através da nossa Bio para o setor *{setor}*. Em instantes um de nossos atendentes falará com você! 😊💜',
+  evolutionCompanyMessageTemplate:
+    '🔔 *Novo Lead Capturado na Bio!*\n\n👤 *Nome:* {nome}\n📱 *WhatsApp:* {telefone}\n🎯 *Setor:* {setor}\n📍 *Origem:* {origem}',
 };
 
 export const INITIAL_SECTORS: WhatsAppSector[] = [
@@ -32,7 +45,8 @@ export const INITIAL_SECTORS: WhatsAppSector[] = [
     name: 'Atendimento Comercial',
     icon: 'shopping_cart',
     phone: '(21) 2762-5350',
-    initialMessage: 'Olá! Vim pelas rede sociais da Nova ISP e gostaria de conhecer os planos disponíveis. 😁💜',
+    initialMessage:
+      'Olá! Vim pelas rede sociais da Nova ISP e gostaria de conhecer os planos disponíveis. 😁💜',
     isOnline: true,
     responseTime: '~2 min',
     colorType: 'primary',
@@ -81,7 +95,8 @@ export const INITIAL_BIO_LINKS: BioLinkItem[] = [
     colorType: 'primary',
     active: true,
     order: 1,
-    customMessage: 'Olá! Vim pelas rede sociais da Nova ISP e gostaria de conhecer os planos disponíveis. 😁💜',
+    customMessage:
+      'Olá! Vim pelas rede sociais da Nova ISP e gostaria de conhecer os planos disponíveis. 😁💜',
   },
   {
     id: 'link-2',
