@@ -46,11 +46,19 @@ function writeFileSafe(filePath: string, content: string): boolean {
 }
 
 export function getEnvAdminPassword(): string | null {
-  const val = process.env.ADMIN_PASSWORD;
-  if (typeof val === 'string' && val.length > 0) {
-    return val;
+  const raw = process.env.ADMIN_PASSWORD;
+  if (typeof raw !== 'string') return null;
+  let cleaned = raw.trim();
+  if (
+    (cleaned.startsWith('"') && cleaned.endsWith('"')) ||
+    (cleaned.startsWith("'") && cleaned.endsWith("'"))
+  ) {
+    cleaned = cleaned.slice(1, -1).trim();
   }
-  return null;
+  if (!cleaned || cleaned === 'MY_ADMIN_PASSWORD') {
+    return null;
+  }
+  return cleaned;
 }
 
 export function getFirebaseAdminEmailHint(): string | null {
@@ -143,19 +151,39 @@ export function verifyAdminPassword(candidate: string): boolean {
     return false;
   }
 
+  const trimmedCandidate = candidate.trim();
+  if (!trimmedCandidate) return false;
+
   const envPwd = getEnvAdminPassword();
   if (envPwd !== null) {
-    return constantTimeEqualsString(candidate, envPwd);
+    return (
+      constantTimeEqualsString(candidate, envPwd) ||
+      constantTimeEqualsString(trimmedCandidate, envPwd)
+    );
   }
 
   const stored = getStoredPasswordRecord();
   if (!stored) return false;
 
   try {
-    const candidateDerived = crypto.scryptSync(candidate, stored.salt, 64);
     const storedHashBuf = Buffer.from(stored.hash, 'hex');
-    if (candidateDerived.length !== storedHashBuf.length) return false;
-    return crypto.timingSafeEqual(candidateDerived, storedHashBuf);
+    const candidateDerived = crypto.scryptSync(candidate, stored.salt, 64);
+    if (
+      candidateDerived.length === storedHashBuf.length &&
+      crypto.timingSafeEqual(candidateDerived, storedHashBuf)
+    ) {
+      return true;
+    }
+    if (trimmedCandidate !== candidate) {
+      const trimmedDerived = crypto.scryptSync(trimmedCandidate, stored.salt, 64);
+      if (
+        trimmedDerived.length === storedHashBuf.length &&
+        crypto.timingSafeEqual(trimmedDerived, storedHashBuf)
+      ) {
+        return true;
+      }
+    }
+    return false;
   } catch {
     return false;
   }

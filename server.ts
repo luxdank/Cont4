@@ -91,7 +91,10 @@ async function startServer() {
     if (!verifyAdminPassword(password)) {
       recordFailedAttempt(clientIp);
       res.status(401).json({
-        error: 'Senha incorreta. Tente novamente.',
+        error:
+          status.source === 'env'
+            ? 'Senha incorreta. Confira se o valor salvo na variável ADMIN_PASSWORD (Secrets ou Vercel) está igual à senha digitada.'
+            : 'Senha incorreta. Tente novamente.',
       });
       return;
     }

@@ -141,7 +141,10 @@ export default async function handler(req: VercelLikeRequest, res: VercelLikeRes
     if (!verifyAdminPassword(password)) {
       recordFailedAttempt(clientIp);
       return sendJson(res, 401, {
-        error: 'Senha incorreta. Tente novamente.',
+        error:
+          status.source === 'env'
+            ? 'Senha incorreta. Confira se o valor salvo na variável ADMIN_PASSWORD (Secrets ou Vercel) está igual à senha digitada.'
+            : 'Senha incorreta. Tente novamente.',
       });
     }
 
