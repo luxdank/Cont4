@@ -120,6 +120,22 @@ function getSessionSecret(): string {
     return envSecret.trim();
   }
 
+  const envPwd = getEnvAdminPassword();
+  if (envPwd !== null) {
+    return crypto
+      .createHmac('sha256', 'smartlink-admin-session-v1')
+      .update(envPwd, 'utf8')
+      .digest('hex');
+  }
+
+  const stored = getStoredPasswordRecord();
+  if (stored?.hash) {
+    return crypto
+      .createHmac('sha256', 'smartlink-admin-session-v1')
+      .update(`${stored.salt}:${stored.hash}`, 'utf8')
+      .digest('hex');
+  }
+
   if (!memorySessionSecret) {
     memorySessionSecret = crypto.randomBytes(32).toString('hex');
   }

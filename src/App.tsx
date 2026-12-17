@@ -177,8 +177,8 @@ export default function App() {
   // Verify in-memory admin session token when entering admin
   useEffect(() => {
     if (mode !== 'admin' || !adminToken) return;
-    verifyAdminSession(adminToken).then((valid) => {
-      if (!valid) {
+    verifyAdminSession(adminToken).then((status) => {
+      if (status === 'invalid') {
         setAdminToken(null);
         if (!isFirebaseAdmin) {
           setMode('bio');
@@ -615,8 +615,13 @@ export default function App() {
     try {
       const status = await fetchAdminAuthStatus();
       setAuthStatus(status);
-    } catch {
+    } catch (err) {
       setAuthStatus({ configured: true, source: 'env', hasFirebaseEmailHint: false });
+      setLoginError(
+        err instanceof Error
+          ? err.message
+          : 'Não foi possível consultar o servidor de autenticação.'
+      );
     } finally {
       setStatusLoading(false);
     }
