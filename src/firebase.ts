@@ -6,7 +6,9 @@ import {
   signInWithRedirect,
   getRedirectResult,
   signInWithEmailAndPassword,
+  createUserWithEmailAndPassword,
   sendEmailVerification,
+  sendPasswordResetEmail,
   signOut,
   User,
 } from 'firebase/auth';
@@ -62,6 +64,18 @@ export async function resolveGoogleRedirectResult(): Promise<User | null> {
 export async function signInWithEmail(email: string, password: string): Promise<User> {
   const result = await signInWithEmailAndPassword(auth, email.trim(), password);
   return result.user;
+}
+
+export async function registerWithEmail(email: string, password: string): Promise<User> {
+  const result = await createUserWithEmailAndPassword(auth, email.trim(), password);
+  if (!result.user.emailVerified) {
+    await sendEmailVerification(result.user).catch(() => {});
+  }
+  return result.user;
+}
+
+export async function sendAdminPasswordReset(email: string): Promise<void> {
+  await sendPasswordResetEmail(auth, email.trim());
 }
 
 export async function sendVerificationToCurrentUser(): Promise<void> {

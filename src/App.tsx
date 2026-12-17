@@ -8,6 +8,8 @@ import { onAuthStateChanged, User } from 'firebase/auth';
 import {
   auth,
   signInWithEmail,
+  registerWithEmail,
+  sendAdminPasswordReset,
   sendVerificationToCurrentUser,
   reloadCurrentUser,
   signOutFirebase,
@@ -31,7 +33,7 @@ import {
   BioStep,
   PrivateIntegrations,
 } from './types';
-import { isAuthorizedAdminEmail } from './data/initialData';
+import { ADMIN_EMAILS, isAuthorizedAdminEmail } from './data/initialData';
 import {
   loadCompanyConfig,
   saveCompanyConfig,
@@ -108,7 +110,7 @@ export default function App() {
   const [showLoginModal, setShowLoginModal] = useState(false);
 
   const [showCloudPanel, setShowCloudPanel] = useState(false);
-  const [cloudEmail, setCloudEmail] = useState('');
+  const [cloudEmail, setCloudEmail] = useState(ADMIN_EMAILS[0] || '');
   const [cloudPassword, setCloudPassword] = useState('');
   const [cloudSyncBusy, setCloudSyncBusy] = useState(false);
   const [cloudNotice, setCloudNotice] = useState<string | null>(null);
@@ -685,7 +687,20 @@ export default function App() {
       }
       setAdminToken(result.data.token);
       if (result.data.firebaseEmail) {
-        signInWithEmail(result.data.firebaseEmail, passwordInput).catch(() => {});
+        setCloudEmail(result.data.firebaseEmail);
+        signInWithEmail(result.data.firebaseEmail, passwordInput).catch((err) => {
+          const code = (err as { code?: string })?.code || '';
+          if (code === 'auth/operation-not-allowed') {
+            setCloudError(
+              'O provedor E-mail/Senha ainda precisa ser ativado no Firebase Console (Authentication > Sign-in method) para sincronizar leads automaticamente.'
+            );
+          } else if (code) {
+            setCloudNotice(
+              'Login no painel OK! Para ativar a sincronização automática com o Firebase, defina a mesma senha na conta Firebase usando o botão "Definir senha por e-mail" abaixo.'
+            );
+          }
+          setShowCloudPanel(true);
+        });
       }
       setPasswordInput('');
       setConfirmPasswordInput('');
@@ -700,15 +715,22 @@ export default function App() {
 
   const handleCloudEmailSignIn = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (!cloudEmail.trim() || !cloudPassword) {
-      setCloudError('Informe o e-mail e a senha do Firebase.');
+    const trimmedEmail = cloudEmail.trim();
+    if (!trimmedEmail || !cloudPassword) {
+      setCloudError('Informe o e-mail administrador e a senha do Firebase.');
+      return;
+    }
+    if (!isAuthorizedAdminEmail(trimmedEmail)) {
+      setCloudError(
+        `Este e-mail não está autorizado nas regras do Firestore (${ADMIN_EMAILS.join(' ou ')}).`
+      );
       return;
     }
     setCloudSyncBusy(true);
     setCloudError(null);
     setCloudNotice(null);
     try {
-      const user = await signInWithEmail(cloudEmail, cloudPassword);
+      const user = await signInWithEmail(trimmedEmail, cloudPassword);
       setCloudPassword('');
       if (!user.emailVerified) {
         setCloudNotice(
@@ -719,18 +741,72 @@ export default function App() {
       }
     } catch (err) {
       const code = (err as { code?: string })?.code || '';
+      if (code === 'auth/user-not-found') {
+        try {
+          const createdUser = await registerWithEmail(trimmedEmail, cloudPassword);
+          setCloudPassword('');
+          if (!createdUser.emailVerified) {
+            setCloudNotice(
+              'Conta criada no Firebase! Enviamos um e-mail de verificação para liberar a sincronização — confirme o link e clique em "Atualizar".'
+            );
+          } else {
+            setShowCloudPanel(false);
+          }
+          return;
+        } catch (regErr) {
+          const regCode = (regErr as { code?: string })?.code || '';
+          if (regCode === 'auth/operation-not-allowed') {
+            setCloudError(
+              'Ative o provedor "E-mail/senha" em Firebase Console > Authentication > Sign-in method para liberar a sincronização sem Google.'
+            );
+            return;
+          }
+        }
+      }
       if (code === 'auth/operation-not-allowed') {
         setCloudError(
-          'O provedor E-mail/Senha ainda não está ativado no Firebase Console > Authentication > Sign-in method.'
+          'Ative o provedor "E-mail/senha" em Firebase Console > Authentication > Sign-in method para liberar a sincronização sem Google.'
         );
       } else if (
         code === 'auth/invalid-credential' ||
         code === 'auth/wrong-password' ||
         code === 'auth/user-not-found'
       ) {
-        setCloudError('E-mail ou senha inválidos no Firebase Authentication.');
+        setCloudError(
+          'Senha ainda não cadastrada no Firebase para este e-mail (ou incorreta). Se você entrava pelo Google antes, clique em "Definir / redefinir senha por e-mail" abaixo.'
+        );
       } else {
         setCloudError(`Falha ao conectar (${code || 'erro inesperado'}).`);
+      }
+    } finally {
+      setCloudSyncBusy(false);
+    }
+  };
+
+  const handleSendCloudPasswordReset = async () => {
+    const trimmedEmail = cloudEmail.trim();
+    if (!trimmedEmail || !isAuthorizedAdminEmail(trimmedEmail)) {
+      setCloudError(
+        `Informe um e-mail administrador autorizado (${ADMIN_EMAILS.join(' ou ')}) para receber o link.`
+      );
+      return;
+    }
+    setCloudSyncBusy(true);
+    setCloudError(null);
+    setCloudNotice(null);
+    try {
+      await sendAdminPasswordReset(trimmedEmail);
+      setCloudNotice(
+        `Enviamos um link para ${trimmedEmail} definir a senha do Firebase! Após confirmar pelo link no e-mail, volte aqui e clique em "Conectar Nuvem".`
+      );
+    } catch (err) {
+      const code = (err as { code?: string })?.code || '';
+      if (code === 'auth/operation-not-allowed') {
+        setCloudError(
+          'Ative primeiro o provedor "E-mail/senha" no Firebase Console > Authentication > Sign-in method.'
+        );
+      } else {
+        setCloudError(`Não foi possível enviar o link (${code || 'erro inesperado'}).`);
       }
     } finally {
       setCloudSyncBusy(false);
@@ -949,29 +1025,48 @@ export default function App() {
                       {showCloudPanel && (
                         <form
                           onSubmit={handleCloudEmailSignIn}
-                          className="pt-2 border-t border-[#0051d5]/15 grid grid-cols-1 sm:grid-cols-3 gap-2"
+                          className="pt-2.5 border-t border-[#0051d5]/15 flex flex-col gap-2"
                         >
-                          <input
-                            type="email"
-                            value={cloudEmail}
-                            onChange={(e) => setCloudEmail(e.target.value)}
-                            placeholder="E-mail administrador"
-                            className="h-9 px-3 rounded-lg bg-white border border-slate-200 text-xs text-[#0b1c30]"
-                          />
-                          <input
-                            type="password"
-                            value={cloudPassword}
-                            onChange={(e) => setCloudPassword(e.target.value)}
-                            placeholder="Senha do Firebase"
-                            className="h-9 px-3 rounded-lg bg-white border border-slate-200 text-xs text-[#0b1c30]"
-                          />
-                          <button
-                            type="submit"
-                            disabled={cloudSyncBusy}
-                            className="h-9 rounded-lg bg-[#0b1c30] hover:bg-slate-800 text-white text-xs font-semibold cursor-pointer"
-                          >
-                            {cloudSyncBusy ? 'Conectando...' : 'Conectar Nuvem'}
-                          </button>
+                          <div className="grid grid-cols-1 sm:grid-cols-3 gap-2">
+                            <input
+                              type="email"
+                              value={cloudEmail}
+                              onChange={(e) => setCloudEmail(e.target.value)}
+                              placeholder="E-mail administrador"
+                              className="h-9 px-3 rounded-lg bg-white border border-slate-200 text-xs text-[#0b1c30]"
+                            />
+                            <input
+                              type="password"
+                              value={cloudPassword}
+                              onChange={(e) => setCloudPassword(e.target.value)}
+                              placeholder="Senha do Firebase"
+                              className="h-9 px-3 rounded-lg bg-white border border-slate-200 text-xs text-[#0b1c30]"
+                            />
+                            <button
+                              type="submit"
+                              disabled={cloudSyncBusy}
+                              className="h-9 rounded-lg bg-[#0b1c30] hover:bg-slate-800 text-white text-xs font-semibold cursor-pointer"
+                            >
+                              {cloudSyncBusy ? 'Conectando...' : 'Conectar Nuvem'}
+                            </button>
+                          </div>
+                          <div className="flex flex-wrap items-center justify-between gap-2 text-[11px] text-[#3c4a42]">
+                            <span>
+                              Se entrava pelo Google antes, defina uma senha para{' '}
+                              <strong className="font-semibold text-[#0b1c30]">
+                                {cloudEmail || ADMIN_EMAILS[0]}
+                              </strong>{' '}
+                              e habilite E-mail/Senha no Firebase Console.
+                            </span>
+                            <button
+                              type="button"
+                              disabled={cloudSyncBusy}
+                              onClick={handleSendCloudPasswordReset}
+                              className="text-[#0051d5] hover:underline font-semibold cursor-pointer shrink-0"
+                            >
+                              Definir / redefinir senha por e-mail
+                            </button>
+                          </div>
                         </form>
                       )}
                     </div>
