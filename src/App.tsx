@@ -5,7 +5,14 @@
 
 import React, { useState, useEffect, useMemo, useRef } from 'react';
 import { onAuthStateChanged, User } from 'firebase/auth';
-import { auth, signInWithGoogle, signOutFirebase } from './firebase';
+import {
+  auth,
+  signInWithGoogle,
+  signInWithGoogleRedirect,
+  resolveGoogleRedirectResult,
+  signOutFirebase,
+} from './firebase';
+import firebaseConfig from '../firebase-applet-config.json';
 import {
   CompanyConfig,
   WhatsAppSector,
@@ -84,6 +91,8 @@ export default function App() {
   const [authReady, setAuthReady] = useState(false);
   const [authBusy, setAuthBusy] = useState(false);
   const [loginError, setLoginError] = useState('');
+  const [loginErrorCode, setLoginErrorCode] = useState<string | null>(null);
+  const [copiedDomain, setCopiedDomain] = useState(false);
   const [showLoginModal, setShowLoginModal] = useState(false);
 
   const bootstrappedUidRef = useRef<string | null>(null);
@@ -136,6 +145,25 @@ export default function App() {
         bootstrappedUidRef.current = null;
       }
     });
+
+    resolveGoogleRedirectResult()
+      .then((redirectUser) => {
+        if (redirectUser?.emailVerified) {
+          setShowLoginModal(false);
+          setMode('admin');
+        }
+      })
+      .catch((err) => {
+        const code = (err as { code?: string })?.code || '';
+        if (code === 'auth/unauthorized-domain') {
+          setLoginErrorCode('unauthorized-domain');
+          setLoginError(
+            `Este domínio (${window.location.hostname}) ainda não está autorizado no Firebase Authentication.`
+          );
+          setShowLoginModal(true);
+        }
+      });
+
     return () => {
       unsub();
       window.removeEventListener('online', retryPending);
@@ -470,6 +498,7 @@ export default function App() {
       setMode('admin');
     } else {
       setLoginError('');
+      setLoginErrorCode(null);
       setShowLoginModal(true);
     }
   };
@@ -477,6 +506,7 @@ export default function App() {
   const handleGoogleSignIn = async () => {
     setAuthBusy(true);
     setLoginError('');
+    setLoginErrorCode(null);
     try {
       const user = await signInWithGoogle();
       if (!user.emailVerified) {
@@ -486,11 +516,57 @@ export default function App() {
       setShowLoginModal(false);
       setMode('admin');
     } catch (err) {
+      const errCode = (err as { code?: string })?.code || '';
       const msg = err instanceof Error ? err.message : String(err);
-      if (msg.includes('popup-closed-by-user') || msg.includes('cancelled-popup-request')) {
+      const isTopWindow = typeof window !== 'undefined' && window.self === window.top;
+
+      if (
+        errCode === 'auth/popup-closed-by-user' ||
+        errCode === 'auth/cancelled-popup-request' ||
+        msg.includes('popup-closed-by-user') ||
+        msg.includes('cancelled-popup-request')
+      ) {
         setLoginError('Login cancelado. Clique novamente para entrar com sua conta Google.');
+      } else if (
+        errCode === 'auth/unauthorized-domain' ||
+        msg.includes('unauthorized-domain')
+      ) {
+        setLoginErrorCode('unauthorized-domain');
+        const currentHost = typeof window !== 'undefined' ? window.location.hostname : 'seu-site.vercel.app';
+        setLoginError(
+          `Domínio não autorizado (${currentHost}). Adicione este domínio em Firebase Console > Authentication > Configurações > Domínios autorizados.`
+        );
+      } else if (
+        errCode === 'auth/popup-blocked' ||
+        errCode === 'auth/operation-not-supported-in-this-environment' ||
+        msg.includes('popup-blocked')
+      ) {
+        if (isTopWindow) {
+          try {
+            await signInWithGoogleRedirect();
+            return;
+          } catch (redirectErr) {
+            const redirectCode = (redirectErr as { code?: string })?.code || '';
+            setLoginErrorCode('popup-blocked');
+            setLoginError(
+              `O navegador bloqueou o popup de login (${redirectCode || 'popup-blocked'}). Permita popups para este site e tente novamente.`
+            );
+          }
+        } else {
+          setLoginErrorCode('popup-blocked');
+          setLoginError(
+            'O navegador bloqueou a janela do Google. Permita popups para este site e tente novamente.'
+          );
+        }
+      } else if (
+        errCode === 'auth/network-request-failed' ||
+        msg.includes('network-request-failed')
+      ) {
+        setLoginError('Falha de rede ao conectar com o Google. Verifique sua internet e tente novamente.');
       } else {
-        setLoginError('Não foi possível autenticar com o Google. Tente novamente.');
+        setLoginError(
+          `Não foi possível autenticar com o Google (${errCode || 'erro inesperado'}). Tente novamente.`
+        );
       }
     } finally {
       setAuthBusy(false);
@@ -690,9 +766,41 @@ export default function App() {
             </div>
 
             {loginError && (
-              <div className="p-2.5 rounded-lg bg-red-50 text-red-700 text-xs flex items-center gap-1.5 border border-red-200">
-                <span className="material-symbols-outlined text-[16px]">error</span>
-                <span>{loginError}</span>
+              <div className="p-3 rounded-xl bg-red-50 text-red-800 text-xs flex flex-col gap-2 border border-red-200">
+                <div className="flex items-start gap-1.5">
+                  <span className="material-symbols-outlined text-[16px] shrink-0 mt-0.5 text-red-600">error</span>
+                  <span className="leading-relaxed">{loginError}</span>
+                </div>
+
+                {loginErrorCode === 'unauthorized-domain' && typeof window !== 'undefined' && (
+                  <div className="flex flex-col gap-2 pt-1 border-t border-red-200/70">
+                    <div className="flex items-center justify-between gap-2 bg-white px-2.5 py-1.5 rounded-lg border border-red-200">
+                      <code className="text-[11px] font-mono text-[#0b1c30] truncate">
+                        {window.location.hostname}
+                      </code>
+                      <button
+                        type="button"
+                        onClick={() => {
+                          navigator.clipboard.writeText(window.location.hostname).catch(() => {});
+                          setCopiedDomain(true);
+                          setTimeout(() => setCopiedDomain(false), 2000);
+                        }}
+                        className="text-[11px] font-bold text-[#0051d5] hover:underline shrink-0 cursor-pointer"
+                      >
+                        {copiedDomain ? 'Copiado!' : 'Copiar'}
+                      </button>
+                    </div>
+                    <a
+                      href={`https://console.firebase.google.com/project/${firebaseConfig.projectId}/authentication/settings`}
+                      target="_blank"
+                      rel="noopener noreferrer"
+                      className="w-full h-8 rounded-lg bg-red-600 hover:bg-red-700 text-white text-[11px] font-semibold flex items-center justify-center gap-1"
+                    >
+                      <span>Abrir Domínios Autorizados no Firebase</span>
+                      <span className="material-symbols-outlined text-[14px]">open_in_new</span>
+                    </a>
+                  </div>
+                )}
               </div>
             )}
 
@@ -707,12 +815,31 @@ export default function App() {
                 <span>{authBusy ? 'Conectando ao Google...' : 'Entrar com Google'}</span>
               </button>
 
+              {typeof window !== 'undefined' && window.self === window.top && (
+                <button
+                  type="button"
+                  disabled={authBusy}
+                  onClick={() => {
+                    setAuthBusy(true);
+                    setLoginError('');
+                    signInWithGoogleRedirect().catch(() => {
+                      setAuthBusy(false);
+                      setLoginError('Não foi possível iniciar o redirecionamento com o Google.');
+                    });
+                  }}
+                  className="w-full h-9 rounded-xl bg-[#e5eeff] hover:bg-[#dce9ff] disabled:opacity-60 text-[#0051d5] font-semibold text-xs transition-colors cursor-pointer"
+                >
+                  Alternativa: entrar por redirecionamento
+                </button>
+              )}
+
               <button
                 type="button"
                 disabled={authBusy}
                 onClick={() => {
                   setShowLoginModal(false);
                   setLoginError('');
+                  setLoginErrorCode(null);
                 }}
                 className="w-full h-9 rounded-xl bg-slate-100 hover:bg-slate-200 text-[#3c4a42] font-semibold text-xs transition-colors cursor-pointer"
               >
