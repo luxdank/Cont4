@@ -74,20 +74,24 @@ function getEnvAdminPassword(): string | null {
   return cleaned;
 }
 
-function getFirebaseAdminEmailHint(): string | null {
+function getFirebaseAdminEmailHint(): string {
   const raw = process.env.FIREBASE_ADMIN_EMAIL;
-  if (typeof raw !== 'string') return null;
-  let email = raw.trim();
-  if (email.startsWith('FIREBASE_ADMIN_EMAIL=')) {
-    email = email.slice('FIREBASE_ADMIN_EMAIL='.length).trim();
+  if (typeof raw === 'string') {
+    let email = raw.trim();
+    if (email.startsWith('FIREBASE_ADMIN_EMAIL=')) {
+      email = email.slice('FIREBASE_ADMIN_EMAIL='.length).trim();
+    }
+    if (
+      (email.startsWith('"') && email.endsWith('"')) ||
+      (email.startsWith("'") && email.endsWith("'"))
+    ) {
+      email = email.slice(1, -1).trim();
+    }
+    if (email.includes('@')) {
+      return email;
+    }
   }
-  if (
-    (email.startsWith('"') && email.endsWith('"')) ||
-    (email.startsWith("'") && email.endsWith("'"))
-  ) {
-    email = email.slice(1, -1).trim();
-  }
-  return email.includes('@') ? email : null;
+  return 'lhgsdos@gmail.com';
 }
 
 function getStoredPasswordRecord(): StoredPasswordRecord | null {

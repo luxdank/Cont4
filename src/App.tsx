@@ -147,7 +147,7 @@ export default function App() {
   const isFirebaseAdmin = Boolean(
     authUser?.emailVerified && isAuthorizedAdminEmail(authUser.email)
   );
-  const isAdmin = Boolean(adminToken) || isFirebaseAdmin;
+  const isAdmin = Boolean(adminToken);
 
   // 1. Firebase Auth Listener & Pending Leads Retry
   useEffect(() => {
@@ -182,18 +182,16 @@ export default function App() {
     verifyAdminSession(adminToken).then((status) => {
       if (status === 'invalid') {
         setAdminToken(null);
-        if (!isFirebaseAdmin) {
-          setMode('bio');
-          setShowLoginModal(true);
-          setLoginError('Sua sessão expirou. Digite a senha novamente.');
-        }
+        setMode('bio');
+        setShowLoginModal(true);
+        setLoginError('Sua sessão expirou. Digite a senha novamente.');
       }
     });
-  }, [mode, adminToken, isFirebaseAdmin]);
+  }, [mode, adminToken]);
 
-  // 2. Seed / Migrate Single-Tenant Data & Recover Legacy Leads when Firebase Admin Authenticates
+  // 2. Seed / Migrate Single-Tenant Data & Recover Legacy Leads when Admin + Firebase are active
   useEffect(() => {
-    if (!authUser || !isFirebaseAdmin) return;
+    if (!isAdmin || !authUser || !isFirebaseAdmin) return;
     if (bootstrappedUidRef.current !== authUser.uid) {
       bootstrappedUidRef.current = authUser.uid;
       recoveryDoneRef.current = false;
@@ -205,7 +203,16 @@ export default function App() {
           recoveryDoneRef.current = true;
         });
     }
-  }, [authUser, isFirebaseAdmin]);
+  }, [isAdmin, authUser, isFirebaseAdmin]);
+
+  // Clear stale cloud auth messages once Cloud Sync is connected
+  useEffect(() => {
+    if (isFirebaseAdmin) {
+      setCloudError(null);
+      setCloudNotice(null);
+      setShowCloudPanel(false);
+    }
+  }, [isFirebaseAdmin]);
 
   // 3. Public Subscriptions (safe for anonymous bio visitors)
   useEffect(() => {
@@ -260,9 +267,9 @@ export default function App() {
     };
   }, []);
 
-  // 4. Protected Admin-Only Firestore Subscriptions (requires verified Firebase Admin)
+  // 4. Protected Admin-Only Firestore Subscriptions (requires both Admin Password & Firebase Admin)
   useEffect(() => {
-    if (mode !== 'admin' || !isFirebaseAdmin) {
+    if (mode !== 'admin' || !isAdmin || !isFirebaseAdmin) {
       return;
     }
 
@@ -303,7 +310,7 @@ export default function App() {
       unsubPix();
       unsubLinkClicks();
     };
-  }, [mode, isFirebaseAdmin]);
+  }, [mode, isAdmin, isFirebaseAdmin]);
 
   // CRUD Handlers
   const handleUpdateConfig = (newConfig: CompanyConfig) => {
@@ -653,7 +660,10 @@ export default function App() {
           source: 'claimed',
           hasFirebaseEmailHint: Boolean(res.firebaseEmail),
         });
-        if (res.firebaseEmail) {
+        const alreadyFirebaseAdmin = Boolean(
+          auth.currentUser?.emailVerified && isAuthorizedAdminEmail(auth.currentUser.email)
+        );
+        if (res.firebaseEmail && !alreadyFirebaseAdmin) {
           signInWithEmail(res.firebaseEmail, passwordInput).catch(() => {});
         }
         setPasswordInput('');
@@ -686,7 +696,10 @@ export default function App() {
         return;
       }
       setAdminToken(result.data.token);
-      if (result.data.firebaseEmail) {
+      const alreadyFirebaseAdmin = Boolean(
+        auth.currentUser?.emailVerified && isAuthorizedAdminEmail(auth.currentUser.email)
+      );
+      if (result.data.firebaseEmail && !alreadyFirebaseAdmin) {
         setCloudEmail(result.data.firebaseEmail);
         signInWithEmail(result.data.firebaseEmail, passwordInput).catch((err) => {
           const code = (err as { code?: string })?.code || '';
@@ -696,7 +709,7 @@ export default function App() {
             );
           } else if (code) {
             setCloudNotice(
-              'Login no painel OK! Para ativar a sincronização automática com o Firebase, defina a mesma senha na conta Firebase usando o botão "Definir senha por e-mail" abaixo.'
+              'Conecte sua conta Firebase uma única vez abaixo — depois disso a sincronização ficará automática mesmo quando você sair e entrar novamente.'
             );
           }
           setShowCloudPanel(true);
@@ -831,15 +844,10 @@ export default function App() {
     }
   };
 
-  const handleAdminLogout = async () => {
+  const handleAdminLogout = () => {
     setAdminToken(null);
     setPasswordInput('');
     setConfirmPasswordInput('');
-    try {
-      await signOutFirebase();
-    } catch (err) {
-      console.warn('Sign out error:', err);
-    }
     setMode('bio');
     setBioStep('step1_select');
   };

@@ -64,23 +64,24 @@ export function getEnvAdminPassword(): string | null {
   return cleaned;
 }
 
-export function getFirebaseAdminEmailHint(): string | null {
+export function getFirebaseAdminEmailHint(): string {
   const raw = process.env.FIREBASE_ADMIN_EMAIL;
-  if (typeof raw !== 'string') return null;
-  let email = raw.trim();
-  if (email.startsWith('FIREBASE_ADMIN_EMAIL=')) {
-    email = email.slice('FIREBASE_ADMIN_EMAIL='.length).trim();
+  if (typeof raw === 'string') {
+    let email = raw.trim();
+    if (email.startsWith('FIREBASE_ADMIN_EMAIL=')) {
+      email = email.slice('FIREBASE_ADMIN_EMAIL='.length).trim();
+    }
+    if (
+      (email.startsWith('"') && email.endsWith('"')) ||
+      (email.startsWith("'") && email.endsWith("'"))
+    ) {
+      email = email.slice(1, -1).trim();
+    }
+    if (email.includes('@')) {
+      return email;
+    }
   }
-  if (
-    (email.startsWith('"') && email.endsWith('"')) ||
-    (email.startsWith("'") && email.endsWith("'"))
-  ) {
-    email = email.slice(1, -1).trim();
-  }
-  if (email.includes('@')) {
-    return email;
-  }
-  return null;
+  return 'lhgsdos@gmail.com';
 }
 
 export function getStoredPasswordRecord(): StoredPasswordRecord | null {
